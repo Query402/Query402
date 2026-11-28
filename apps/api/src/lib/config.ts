@@ -85,22 +85,12 @@ export function validateCorsOrigin(rawOrigin: string): string {
 }
 
 /**
- * Parses and validates comma-separated CORS_ORIGINS operator input.
- */
-export function parseAndValidateCorsOrigins(raw?: string): string[] {
-  if (!raw || raw.trim() === "") {
-    return [];
-  }
-
-  const items = raw.split(",").map((s) => s.trim());
-  return items.map((item) => validateCorsOrigin(item));
-}
-
-/**
  * Validates secret strength in production at startup.
  *
  * Rules:
  * - In production, configured signing/API secrets must meet a documented minimum byte length.
+ * - Whitespace-only or blank configured values are rejected.
+ * - Secrets that only meet the minimum byte length through padding are rejected.
  * - Known placeholder-shaped values are rejected.
  * - Errors name only the variable, never its value.
  */
@@ -109,18 +99,18 @@ export function validateProductionSecret(
   value: string | undefined,
   minBytes: number
 ): void {
-  if (!value || value.trim() === "") {
+  if (value === undefined) {
     return;
   }
 
-  const byteLength = Buffer.byteLength(value, "utf8");
+  const trimmed = value.trim();
+  const byteLength = Buffer.byteLength(trimmed, "utf8");
   if (byteLength < minBytes) {
     throw new Error(
       `${varName} does not meet production strength requirements: must be at least ${minBytes} bytes`
     );
   }
 
-  const trimmed = value.trim();
   for (const pattern of PLACEHOLDER_PATTERNS) {
     if (pattern.test(trimmed)) {
       throw new Error(
@@ -151,6 +141,33 @@ export function validateProductionSecrets(environment: {
     MIN_PRODUCTION_API_KEY_BYTES
   );
 }
+
+export const MAX_CORS_ORIGIN_ENTRIES = 100;
+export const MAX_CORS_ORIGINS_BYTES = 8 * 1024;
+
+export function parseCorsOrigins(value = ""): string[] {
+  const byteLength = Buffer.byteLength(value, "utf8");
+  if (byteLength > MAX_CORS_ORIGINS_BYTES) {
+    throw new Error(`CORS_ORIGINS exceeds the maximum size of ${MAX_CORS_ORIGINS_BYTES} bytes`);
+  }
+
+  if (!value || value.trim() === "") {
+    return [];
+  }
+
+  const rawTokens = value.split(",").map((s) => s.trim()).filter(Boolean);
+  const origins = [...new Set(rawTokens.map(validateCorsOrigin))];
+
+  if (origins.length > MAX_CORS_ORIGIN_ENTRIES) {
+    throw new Error(
+      `CORS_ORIGINS exceeds the maximum of ${MAX_CORS_ORIGIN_ENTRIES} unique origins`
+    );
+  }
+
+  return origins;
+}
+
+export const parseAndValidateCorsOrigins = parseCorsOrigins;
 
 function loadEnv() {
   const candidates = [
@@ -224,7 +241,7 @@ validateProductionSecrets(env);
 
 export const config = {
   ...env,
-  corsOrigins: parseAndValidateCorsOrigins(env.CORS_ORIGINS),
+  corsOrigins: parseCorsOrigins(env.CORS_ORIGINS),
   groqModel: env.GROQ_MODEL?.trim() || "llama-3.3-70b-versatile",
   demoMode: env.DEMO_MODE === "true",
   sponsorshipEnabled: env.SPONSORSHIP_ENABLED === "true",

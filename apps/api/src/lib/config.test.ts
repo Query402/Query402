@@ -1,8 +1,11 @@
 import { describe, expect, it } from "vitest";
 import {
+  MAX_CORS_ORIGIN_ENTRIES,
+  MAX_CORS_ORIGINS_BYTES,
   MIN_PRODUCTION_API_KEY_BYTES,
   MIN_PRODUCTION_SIGNING_SECRET_BYTES,
   parseAndValidateCorsOrigins,
+  parseCorsOrigins,
   validateCorsOrigin,
   validateProductionSecret,
   validateProductionSecrets
@@ -71,9 +74,14 @@ describe("CORS origin validation (table-driven)", () => {
     });
   });
 
-  describe("parseAndValidateCorsOrigins", () => {
+  describe("parseCorsOrigins", () => {
     it("parses comma-separated canonical origins", () => {
       const raw = "https://app.example.com, http://localhost:3000, https://api.example.com:8443";
+      expect(parseCorsOrigins(raw)).toEqual([
+        "https://app.example.com",
+        "http://localhost:3000",
+        "https://api.example.com:8443"
+      ]);
       expect(parseAndValidateCorsOrigins(raw)).toEqual([
         "https://app.example.com",
         "http://localhost:3000",
@@ -81,16 +89,52 @@ describe("CORS origin validation (table-driven)", () => {
       ]);
     });
 
+    it("trims and deduplicates canonical origins", () => {
+      expect(
+        parseCorsOrigins(" https://example.com ,https://example.com, http://localhost:3000 ")
+      ).toEqual(["https://example.com", "http://localhost:3000"]);
+    });
+
     it("returns empty array for empty, undefined, or whitespace", () => {
-      expect(parseAndValidateCorsOrigins(undefined)).toEqual([]);
-      expect(parseAndValidateCorsOrigins("")).toEqual([]);
-      expect(parseAndValidateCorsOrigins("   ")).toEqual([]);
+      expect(parseCorsOrigins(undefined)).toEqual([]);
+      expect(parseCorsOrigins("")).toEqual([]);
+      expect(parseCorsOrigins("   ")).toEqual([]);
     });
 
     it("fails closed on any invalid origin in the list", () => {
       const raw = "https://example.com, null, https://app.example.com";
-      expect(() => parseAndValidateCorsOrigins(raw)).toThrow(
+      expect(() => parseCorsOrigins(raw)).toThrow(
         "wildcard or null origins are not allowed"
+      );
+    });
+
+    it("accepts exactly 100 unique origins", () => {
+      const origins = Array.from({ length: 100 }, (_, index) => `https://origin-${index}.example.com`);
+
+      expect(parseCorsOrigins(origins.join(","))).toHaveLength(100);
+    });
+
+    it("rejects more than 100 unique origins", () => {
+      const origins = Array.from({ length: 101 }, (_, index) => `https://origin-${index}.example.com`);
+
+      expect(() => parseCorsOrigins(origins.join(","))).toThrow(
+        "CORS_ORIGINS exceeds the maximum of 100 unique origins"
+      );
+    });
+
+    it("accepts exactly 8 KiB of CORS_ORIGINS", () => {
+      const origin = "https://example.com";
+      const value = `${origin}${" ".repeat(8 * 1024 - origin.length)}`;
+
+      expect(Buffer.byteLength(value, "utf8")).toBe(8 * 1024);
+      expect(parseCorsOrigins(value)).toEqual([origin]);
+    });
+
+    it("rejects more than 8 KiB of CORS_ORIGINS", () => {
+      const value = `${"https://example.com"}${" ".repeat(8 * 1024 - "https://example.com".length + 1)}`;
+
+      expect(() => parseCorsOrigins(value)).toThrow(
+        "CORS_ORIGINS exceeds the maximum size of 8192 bytes"
       );
     });
   });
@@ -223,7 +267,15 @@ describe("Production secret strength validation", () => {
       ).not.toThrow();
     });
 
-    it("permits unset or empty secrets even in production", () => {
+    it("permits unset (undefined) secrets in production", () => {
+      expect(() =>
+        validateProductionSecret(
+          "SPONSORSHIP_SIGNING_SECRET",
+          undefined,
+          MIN_PRODUCTION_SIGNING_SECRET_BYTES
+        )
+      ).not.toThrow();
+
       expect(() =>
         validateProductionSecrets({
           NODE_ENV: "production",
@@ -231,6 +283,62 @@ describe("Production secret strength validation", () => {
           X402_FACILITATOR_API_KEY: undefined
         })
       ).not.toThrow();
+    });
+
+    it("rejects configured blank or whitespace-only values in production", () => {
+      expect(() =>
+        validateProductionSecret(
+          "SPONSORSHIP_SIGNING_SECRET",
+          "",
+          MIN_PRODUCTION_SIGNING_SECRET_BYTES
+        )
+      ).toThrow("must be at least 32 bytes");
+
+      expect(() =>
+        validateProductionSecret(
+          "SPONSORSHIP_SIGNING_SECRET",
+          "   ",
+          MIN_PRODUCTION_SIGNING_SECRET_BYTES
+        )
+      ).toThrow("must be at least 32 bytes");
+    });
+
+    it("rejects secrets that only meet the minimum byte length through padding", () => {
+      const paddedSecret = "short-secret" + " ".repeat(25);
+      expect(() =>
+        validateProductionSecret(
+          "SPONSORSHIP_SIGNING_SECRET",
+          paddedSecret,
+          MIN_PRODUCTION_SIGNING_SECRET_BYTES
+        )
+      ).toThrow("must be at least 32 bytes");
+
+      const leadingPaddedSecret = " ".repeat(25) + "short-secret";
+      expect(() =>
+        validateProductionSecret(
+          "SPONSORSHIP_SIGNING_SECRET",
+          leadingPaddedSecret,
+          MIN_PRODUCTION_SIGNING_SECRET_BYTES
+        )
+      ).toThrow("must be at least 32 bytes");
+    });
+
+    it("rejects configured blank values in validateProductionSecrets", () => {
+      expect(() =>
+        validateProductionSecrets({
+          NODE_ENV: "production",
+          SPONSORSHIP_SIGNING_SECRET: "   ",
+          X402_FACILITATOR_API_KEY: STRONG_API_KEY
+        })
+      ).toThrow("SPONSORSHIP_SIGNING_SECRET");
+
+      expect(() =>
+        validateProductionSecrets({
+          NODE_ENV: "production",
+          SPONSORSHIP_SIGNING_SECRET: STRONG_SIGNING_SECRET,
+          X402_FACILITATOR_API_KEY: ""
+        })
+      ).toThrow("X402_FACILITATOR_API_KEY");
     });
   });
 });
