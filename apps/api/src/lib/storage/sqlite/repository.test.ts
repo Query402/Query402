@@ -144,6 +144,41 @@ describe("SqliteStorageRepository", () => {
     repository.close();
   });
 
+  it("filters usage and payments to the requested date interval", async () => {
+    const repository = createSqliteStorageRepository(dbPath);
+
+    const entries = [
+      { suffix: "before", createdAt: "2024-01-01T00:00:00.000Z" },
+      { suffix: "in_range", createdAt: "2024-01-02T12:00:00.000Z" },
+      { suffix: "after", createdAt: "2024-01-05T00:00:00.000Z" }
+    ];
+
+    for (const entry of entries) {
+      await repository.persistPaymentAndUsage({
+        payment: buildTestPaymentAttempt({
+          id: `pay_${entry.suffix}`,
+          createdAt: entry.createdAt
+        }),
+        usage: buildTestUsageEvent({ id: `use_${entry.suffix}`, createdAt: entry.createdAt })
+      });
+    }
+
+    const range = {
+      startDate: new Date("2024-01-02T00:00:00.000Z"),
+      endDate: new Date("2024-01-03T23:59:59.999Z")
+    };
+
+    const usage = await repository.getUsageEvents(range);
+    const payments = await repository.getPaymentAttempts(range);
+    const summary = await repository.getAnalyticsSummary(range);
+
+    expect(usage.map((event) => event.id)).toEqual(["use_in_range"]);
+    expect(payments.map((payment) => payment.id)).toEqual(["pay_in_range"]);
+    expect(summary.totalQueries).toBe(1);
+    expect(summary.recentTransactions.map((payment) => payment.id)).toEqual(["pay_in_range"]);
+    repository.close();
+  });
+
   it("trims usage and payment history to configured bounds", async () => {
     const repository = createSqliteStorageRepository(dbPath);
 

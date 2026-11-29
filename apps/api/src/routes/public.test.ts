@@ -4,6 +4,7 @@ import { providerCapabilitySchema } from "@query402/shared";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { buildPaidQueryFixture, buildTestUsageEvent } from "../test/storage-test-helpers.js";
 import { applyApiTestEnv, resetApiTestStorage } from "../test/api-test-helpers.js";
+import { MAX_DATE_RANGE_MS } from "../lib/date-range-validation.js";
 
 describe("public routes", () => {
   let analyticsDbPath: string;
@@ -209,7 +210,10 @@ describe("public routes", () => {
       await persistPaymentAndUsage(buildPaidQueryFixture());
 
       const app = await createPublicApp();
-      const analyticsResponse = await request(app).get("/api/analytics");
+      // Explicit range: omitted bounds default to the trailing 90-day window.
+      const analyticsResponse = await request(app).get(
+        "/api/analytics?start_date=2026-06-30&end_date=2026-06-30"
+      );
 
       expect(analyticsResponse.status).toBe(200);
       expect(analyticsResponse.body).toMatchObject({
@@ -231,7 +235,10 @@ describe("public routes", () => {
       await persistPaymentAndUsage(buildPaidQueryFixture());
 
       const app = await createPublicApp();
-      const analyticsResponse = await request(app).get("/api/analytics");
+      // Explicit range: omitted bounds default to the trailing 90-day window.
+      const analyticsResponse = await request(app).get(
+        "/api/analytics?start_date=2026-06-30&end_date=2026-06-30"
+      );
 
       expect(analyticsResponse.status).toBe(200);
 
@@ -288,7 +295,10 @@ describe("public routes", () => {
       );
 
       const app = await createPublicApp();
-      const analyticsResponse = await request(app).get("/api/analytics");
+      // Explicit range: omitted bounds default to the trailing 90-day window.
+      const analyticsResponse = await request(app).get(
+        "/api/analytics?start_date=2026-06-30&end_date=2026-06-30"
+      );
 
       expect(analyticsResponse.status).toBe(200);
       expect(analyticsResponse.body).toMatchObject({
@@ -351,7 +361,8 @@ describe("public routes", () => {
         id: "pay_demo_1",
         status: "demo-paid",
         paymentSource: "demo",
-        amountUsd: 0.01
+        amountUsd: 0.01,
+        createdAt: "2026-06-21T10:00:00.000Z"
       }),
       usage: buildTestUsageEvent({
         id: "use_demo_1",
@@ -368,7 +379,8 @@ describe("public routes", () => {
         id: "pay_settled_1",
         status: "settled",
         paymentSource: "wallet",
-        amountUsd: 0.02
+        amountUsd: 0.02,
+        createdAt: "2026-06-21T11:00:00.000Z"
       }),
       usage: buildTestUsageEvent({
         id: "use_settled_1",
@@ -380,8 +392,13 @@ describe("public routes", () => {
       })
     });
 
-    const usageResponse = await request(app).get("/api/usage");
-    const analyticsResponse = await request(app).get("/api/analytics");
+    // Explicit range: omitted bounds default to the trailing 90-day window.
+    const usageResponse = await request(app).get(
+      "/api/usage?start_date=2026-06-21&end_date=2026-06-21"
+    );
+    const analyticsResponse = await request(app).get(
+      "/api/analytics?start_date=2026-06-21&end_date=2026-06-21"
+    );
 
     expect(usageResponse.status).toBe(200);
     expect(usageResponse.body.usage).toHaveLength(2);
@@ -481,7 +498,10 @@ describe("public routes", () => {
         });
       }
 
-      const response = await request(app).get("/api/usage?limit=2&offset=1");
+      // Explicit range: omitted bounds default to the trailing 90-day window.
+      const response = await request(app).get(
+        "/api/usage?limit=2&offset=1&start_date=2026-06-21&end_date=2026-06-21"
+      );
 
       expect(response.status).toBe(200);
       expect(response.body.usage).toHaveLength(2);
@@ -684,6 +704,90 @@ describe("public routes", () => {
       const response = await request(app).get("/api/usage?start_date=2023-01-01T00:00:00Z&end_date=2023-03-31T00:00:00Z");
 
       expect(response.status).toBe(200);
+    });
+  });
+
+  describe("resolved date range reaches storage (#344)", () => {
+    async function getRepository() {
+      const { getStorageRepository } = await import("../lib/storage/index.js");
+      return getStorageRepository();
+    }
+
+    it("queries /api/usage within the exact requested interval", async () => {
+      const repository = await getRepository();
+      const usageSpy = vi.spyOn(repository, "getUsageEvents");
+      const app = await createPublicApp();
+
+      const response = await request(app).get(
+        "/api/usage?start_date=2023-01-01&end_date=2023-03-31"
+      );
+
+      expect(response.status).toBe(200);
+      expect(usageSpy).toHaveBeenCalledTimes(1);
+      const options = usageSpy.mock.calls[0]?.[0];
+      expect(options?.startDate?.toISOString()).toBe("2023-01-01T00:00:00.000Z");
+      expect(options?.endDate?.toISOString()).toBe("2023-03-31T23:59:59.999Z");
+    });
+
+    it("caps /api/usage at the maximum window when end_date is omitted", async () => {
+      const repository = await getRepository();
+      const usageSpy = vi.spyOn(repository, "getUsageEvents");
+      const app = await createPublicApp();
+
+      const response = await request(app).get("/api/usage?start_date=2023-01-01");
+
+      expect(response.status).toBe(200);
+      const options = usageSpy.mock.calls[0]?.[0];
+      expect(options?.startDate?.toISOString()).toBe("2023-01-01T00:00:00.000Z");
+      expect(options?.endDate?.toISOString()).toBe("2023-04-01T00:00:00.000Z");
+    });
+
+    it("caps /api/usage at the maximum window when start_date is omitted", async () => {
+      const repository = await getRepository();
+      const usageSpy = vi.spyOn(repository, "getUsageEvents");
+      const app = await createPublicApp();
+
+      const response = await request(app).get("/api/usage?end_date=2023-12-31");
+
+      expect(response.status).toBe(200);
+      const options = usageSpy.mock.calls[0]?.[0];
+      expect(options?.startDate?.toISOString()).toBe("2023-10-02T23:59:59.999Z");
+      expect(options?.endDate?.toISOString()).toBe("2023-12-31T23:59:59.999Z");
+    });
+
+    it("bounds /api/usage to the trailing maximum window when no bounds are supplied", async () => {
+      const repository = await getRepository();
+      const usageSpy = vi.spyOn(repository, "getUsageEvents");
+      const app = await createPublicApp();
+
+      const before = Date.now();
+      const response = await request(app).get("/api/usage");
+      const after = Date.now();
+
+      expect(response.status).toBe(200);
+      const options = usageSpy.mock.calls[0]?.[0];
+      expect(options?.startDate).toBeInstanceOf(Date);
+      expect(options?.endDate).toBeInstanceOf(Date);
+
+      const start = options?.startDate?.getTime() ?? 0;
+      const end = options?.endDate?.getTime() ?? 0;
+      expect(end).toBeGreaterThanOrEqual(before);
+      expect(end).toBeLessThanOrEqual(after);
+      expect(end - start).toBe(MAX_DATE_RANGE_MS);
+    });
+
+    it("queries /api/analytics within the resolved interval", async () => {
+      const repository = await getRepository();
+      const summarySpy = vi.spyOn(repository, "getAnalyticsSummary");
+      const app = await createPublicApp();
+
+      const response = await request(app).get("/api/analytics?start_date=2023-01-01");
+
+      expect(response.status).toBe(200);
+      expect(summarySpy).toHaveBeenCalledTimes(1);
+      const options = summarySpy.mock.calls[0]?.[0];
+      expect(options?.startDate?.toISOString()).toBe("2023-01-01T00:00:00.000Z");
+      expect(options?.endDate?.toISOString()).toBe("2023-04-01T00:00:00.000Z");
     });
   });
 });

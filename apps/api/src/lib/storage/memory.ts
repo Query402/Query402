@@ -8,6 +8,7 @@ import { MAX_PAYMENT_ATTEMPTS, MAX_USAGE_EVENTS } from "./constants.js";
 import { buildAnalyticsSummary } from "./serialization.js";
 import type {
   AnalyticsQueryOptions,
+  DateRangeFilter,
   IdempotencyAcquireResult,
   PaginationOptions,
   PaymentUsagePair,
@@ -18,6 +19,29 @@ const PENDING_STATUS_CODE = 0;
 
 function trimNewest<T>(items: T[], max: number): T[] {
   return items.slice(0, max);
+}
+
+function filterByDateRange<T extends { createdAt: string }>(
+  items: T[],
+  options?: DateRangeFilter
+): T[] {
+  if (!options?.startDate && !options?.endDate) {
+    return items;
+  }
+
+  return items.filter((item) => {
+    const time = new Date(item.createdAt).getTime();
+    if (Number.isNaN(time)) {
+      return false;
+    }
+    if (options.startDate && time < options.startDate.getTime()) {
+      return false;
+    }
+    if (options.endDate && time > options.endDate.getTime()) {
+      return false;
+    }
+    return true;
+  });
 }
 
 function buildSettlementDigest(payments: PaymentAttempt[]): SettlementDigest {
@@ -109,18 +133,24 @@ export class InMemoryStorageRepository implements StorageRepository {
 
   async getUsageEvents(options?: PaginationOptions): Promise<UsageEvent[]> {
     const offset = options?.offset ?? 0;
-    const limit = options?.limit ?? this.usage.length;
-    return this.usage.slice(offset, offset + limit);
+    const scoped = filterByDateRange(this.usage, options);
+    const limit = options?.limit ?? scoped.length;
+    return scoped.slice(offset, offset + limit);
   }
 
   async getPaymentAttempts(options?: PaginationOptions): Promise<PaymentAttempt[]> {
     const offset = options?.offset ?? 0;
-    const limit = options?.limit ?? this.payments.length;
-    return this.payments.slice(offset, offset + limit);
+    const scoped = filterByDateRange(this.payments, options);
+    const limit = options?.limit ?? scoped.length;
+    return scoped.slice(offset, offset + limit);
   }
 
   async getAnalyticsSummary(options?: AnalyticsQueryOptions): Promise<AnalyticsSummary> {
-    return buildAnalyticsSummary(this.usage, this.payments, options);
+    return buildAnalyticsSummary(
+      filterByDateRange(this.usage, options),
+      filterByDateRange(this.payments, options),
+      options
+    );
   }
 
   async getSettlementDigest(): Promise<SettlementDigest> {

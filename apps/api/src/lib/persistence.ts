@@ -15,6 +15,7 @@ import type {
 import type {
   PaginationOptions,
   AnalyticsQueryOptions,
+  DateRangeFilter,
   PaymentUsagePair
 } from "./storage/types.js";
 import { getStorageRepository } from "./storage/index.js";
@@ -251,8 +252,9 @@ export function getPublicAnalyticsData(
  */
 export function getDetailedAnalyticsData(
   cursor?: string,
-  limit?: number
+  limit?: number,
+  dateRange?: DateRangeFilter
 ): DetailedAnalyticsResponse {
   const db = readDb();
-  return getDetailedAnalytics(db.usage, db.payments, { cursor, limit });
+  return getDetailedAnalytics(db.usage, db.payments, { cursor, limit, ...dateRange });
 }

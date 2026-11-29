@@ -254,5 +254,27 @@ describe("x402 payment requirement snapshot", () => {
       expect(response.body.error).toBe("Payment Required");
     });
   });
+
+  describe("resolved date range reaches the detailed analytics query (#344)", () => {
+    it("queries detailed analytics within the resolved interval", async () => {
+      const analyticsService = await import("../lib/analytics-service.js");
+      const analyticsSpy = vi.spyOn(analyticsService, "getDetailedAnalytics");
+
+      // Mount the router without the x402 middleware so the handler runs.
+      const { protectedRouter } = await import("../routes/protected.js");
+      const app = express();
+      app.use(protectedRouter);
+
+      const response = await request(app).get(
+        "/x402/analytics/detailed?start_date=2023-01-01"
+      );
+
+      expect(response.status).toBe(200);
+      expect(analyticsSpy).toHaveBeenCalledTimes(1);
+      const query = analyticsSpy.mock.calls[0]?.[2];
+      expect(query?.startDate?.toISOString()).toBe("2023-01-01T00:00:00.000Z");
+      expect(query?.endDate?.toISOString()).toBe("2023-04-01T00:00:00.000Z");
+    });
+  });
 });
 

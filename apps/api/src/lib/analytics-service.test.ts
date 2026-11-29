@@ -296,6 +296,38 @@ describe("analytics-service", () => {
       expect(result.aggregation.settled.totalCount).toBe(1);
     });
 
+    it("should restrict records and aggregation to the supplied interval", () => {
+      const usage = [
+        createMockUsageEvent({
+          id: "use_before",
+          createdAt: "2024-01-01T00:00:00.000Z",
+          priceUsd: 0.01,
+          paymentStatus: "demo-paid"
+        }),
+        createMockUsageEvent({
+          id: "use_inside",
+          createdAt: "2024-02-01T00:00:00.000Z",
+          priceUsd: 0.02,
+          paymentStatus: "demo-paid"
+        }),
+        createMockUsageEvent({
+          id: "use_after",
+          createdAt: "2024-03-01T00:00:00.000Z",
+          priceUsd: 0.03,
+          paymentStatus: "demo-paid"
+        })
+      ];
+
+      const result = getDetailedAnalytics(usage, [], {
+        startDate: new Date("2024-01-15T00:00:00.000Z"),
+        endDate: new Date("2024-02-15T23:59:59.999Z")
+      });
+
+      expect(result.records.map((record) => record.id)).toEqual(["use_inside"]);
+      expect(result.aggregation.demoPaid.totalCount).toBe(1);
+      expect(result.aggregation.demoPaid.totalVolumeUsd).toBe(0.02);
+    });
+
     it("should support cursor pagination", () => {
       const usage = Array.from({ length: 25 }, (_, i) =>
         createMockUsageEvent({

@@ -15,6 +15,7 @@ import {
 } from "../serialization.js";
 import type {
   AnalyticsQueryOptions,
+  DateRangeFilter,
   IdempotencyAcquireResult,
   PaginationOptions,
   PaymentUsagePair,
@@ -116,6 +117,32 @@ function buildSettlementDigest(payments: PaymentAttempt[]): SettlementDigest {
   };
 }
 
+/**
+ * Build an inclusive `created_at` filter from a date range.
+ *
+ * Stored timestamps are ISO 8601 strings, so lexicographic comparison in
+ * SQLite matches chronological comparison. Values are bound as parameters.
+ */
+function buildDateRangeClause(options?: DateRangeFilter): { where: string; params: string[] } {
+  const clauses: string[] = [];
+  const params: string[] = [];
+
+  if (options?.startDate) {
+    clauses.push("created_at >= ?");
+    params.push(options.startDate.toISOString());
+  }
+
+  if (options?.endDate) {
+    clauses.push("created_at <= ?");
+    params.push(options.endDate.toISOString());
+  }
+
+  return {
+    where: clauses.length > 0 ? `WHERE ${clauses.join(" AND ")}` : "",
+    params
+  };
+}
+
 function defer<T>(operation: () => T): Promise<T> {
   return new Promise((resolve, reject) => {
     setImmediate(() => {
@@ -195,14 +222,16 @@ export class SqliteStorageRepository implements StorageRepository {
       const database = getAnalyticsDb(this.dbPath);
       const limit = options?.limit ?? MAX_USAGE_EVENTS;
       const offset = options?.offset ?? 0;
+      const { where, params } = buildDateRangeClause(options);
 
       const rows = database
         .prepare(
           `SELECT * FROM usage_events
+           ${where}
            ORDER BY created_at DESC
            LIMIT ? OFFSET ?`
         )
-        .all(limit, offset) as Record<string, unknown>[];
+        .all(...params, limit, offset) as Record<string, unknown>[];
 
       return rows.map(rowToUsageEvent);
     });
@@ -213,14 +242,16 @@ export class SqliteStorageRepository implements StorageRepository {
       const database = getAnalyticsDb(this.dbPath);
       const limit = options?.limit ?? MAX_PAYMENT_ATTEMPTS;
       const offset = options?.offset ?? 0;
+      const { where, params } = buildDateRangeClause(options);
 
       const rows = database
         .prepare(
           `SELECT * FROM payment_attempts
+           ${where}
            ORDER BY created_at DESC
            LIMIT ? OFFSET ?`
         )
-        .all(limit, offset) as Record<string, unknown>[];
+        .all(...params, limit, offset) as Record<string, unknown>[];
 
       return rows.map(rowToPaymentAttempt);
     });
@@ -231,17 +262,19 @@ export class SqliteStorageRepository implements StorageRepository {
       const database = getAnalyticsDb(this.dbPath);
       const recentUsageLimit = options?.recentUsageLimit ?? DEFAULT_RECENT_LIMIT;
       const recentPaymentLimit = options?.recentPaymentLimit ?? DEFAULT_RECENT_LIMIT;
+      const { where, params } = buildDateRangeClause(options);
 
       const usageRows = database
-        .prepare(`SELECT * FROM usage_events ORDER BY created_at DESC`)
-        .all() as Record<string, unknown>[];
+        .prepare(`SELECT * FROM usage_events ${where} ORDER BY created_at DESC`)
+        .all(...params) as Record<string, unknown>[];
       const paymentRows = database
         .prepare(
           `SELECT * FROM payment_attempts
+           ${where}
            ORDER BY created_at DESC
            LIMIT ?`
         )
-        .all(recentPaymentLimit) as Record<string, unknown>[];
+        .all(...params, recentPaymentLimit) as Record<string, unknown>[];
 
       const usage = usageRows.map(rowToUsageEvent);
       const payments = paymentRows.map(rowToPaymentAttempt);

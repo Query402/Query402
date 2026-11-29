@@ -1,6 +1,7 @@
 import { describe, it, expect } from "vitest";
 import {
   MAX_DATE_RANGE_DAYS,
+  MAX_DATE_RANGE_MS,
   validateDateRange,
   REVERSED_DATE_RANGE_ERROR,
   OVERSIZED_DATE_RANGE_ERROR
@@ -36,11 +37,51 @@ describe("date-range-validation", () => {
       expect(validateDateRange(undefined, null).ok).toBe(true);
     });
 
-    it("accepts a single bound without triggering the window check", () => {
-      // Only start provided — no end to compare against.
+    it("accepts a single bound and derives the missing one", () => {
       expect(validateDateRange("2024-01-01", undefined).ok).toBe(true);
-      // Only end provided — no start to compare against.
       expect(validateDateRange(undefined, "2024-12-31").ok).toBe(true);
+    });
+
+    it("caps a single start bound at the maximum window", () => {
+      const result = validateDateRange("2023-01-01", undefined);
+      expect(result.ok).toBe(true);
+      if (!result.ok) return;
+
+      expect(result.startDate.toISOString()).toBe("2023-01-01T00:00:00.000Z");
+      expect(result.endDate.toISOString()).toBe("2023-04-01T00:00:00.000Z");
+      expect(result.endDate.getTime() - result.startDate.getTime()).toBe(MAX_DATE_RANGE_MS);
+    });
+
+    it("caps a single end bound at the maximum window", () => {
+      const result = validateDateRange(undefined, "2023-12-31");
+      expect(result.ok).toBe(true);
+      if (!result.ok) return;
+
+      expect(result.startDate.toISOString()).toBe("2023-10-02T23:59:59.999Z");
+      expect(result.endDate.toISOString()).toBe("2023-12-31T23:59:59.999Z");
+      expect(result.endDate.getTime() - result.startDate.getTime()).toBe(MAX_DATE_RANGE_MS);
+    });
+
+    it("defaults to the trailing maximum window when both bounds are omitted", () => {
+      const before = Date.now();
+      const result = validateDateRange();
+      const after = Date.now();
+
+      expect(result.ok).toBe(true);
+      if (!result.ok) return;
+
+      expect(result.endDate.getTime()).toBeGreaterThanOrEqual(before);
+      expect(result.endDate.getTime()).toBeLessThanOrEqual(after);
+      expect(result.endDate.getTime() - result.startDate.getTime()).toBe(MAX_DATE_RANGE_MS);
+    });
+
+    it("expands date-only bounds to cover the whole UTC day", () => {
+      const result = validateDateRange("2023-06-15", "2023-06-15");
+      expect(result.ok).toBe(true);
+      if (!result.ok) return;
+
+      expect(result.startDate.toISOString()).toBe("2023-06-15T00:00:00.000Z");
+      expect(result.endDate.toISOString()).toBe("2023-06-15T23:59:59.999Z");
     });
 
     it("accepts an exact-boundary range (90 days)", () => {
@@ -58,12 +99,14 @@ describe("date-range-validation", () => {
       const end = "2024-04-02";
       const result = validateDateRange(start, end);
       expect(result.ok).toBe(false);
+      if (result.ok) return;
       expect(result.error).toBe(OVERSIZED_DATE_RANGE_ERROR);
     });
 
     it("rejects a reversed range (end before start)", () => {
       const result = validateDateRange("2024-04-01", "2024-01-01");
       expect(result.ok).toBe(false);
+      if (result.ok) return;
       expect(result.error).toBe(REVERSED_DATE_RANGE_ERROR);
     });
 
@@ -85,6 +128,7 @@ describe("date-range-validation", () => {
     it("rejects invalid start_date with a stable error shape", () => {
       const result = validateDateRange("not-a-date", "2024-12-31");
       expect(result.ok).toBe(false);
+      if (result.ok) return;
       expect(result.error.error).toBe("invalid_date_range");
       expect(result.error.message).toBe(
         "start_date must be a valid ISO 8601 date or datetime"
@@ -94,6 +138,7 @@ describe("date-range-validation", () => {
     it("rejects invalid end_date with a stable error shape", () => {
       const result = validateDateRange("2024-01-01", "not-a-date");
       expect(result.ok).toBe(false);
+      if (result.ok) return;
       expect(result.error.error).toBe("invalid_date_range");
       expect(result.error.message).toBe(
         "end_date must be a valid ISO 8601 date or datetime"
@@ -113,6 +158,7 @@ describe("date-range-validation", () => {
     it("rejects a multi-year range that far exceeds the maximum window", () => {
       const result = validateDateRange("2024-01-01", "2026-01-01");
       expect(result.ok).toBe(false);
+      if (result.ok) return;
       expect(result.error).toBe(OVERSIZED_DATE_RANGE_ERROR);
     });
 
@@ -124,6 +170,7 @@ describe("date-range-validation", () => {
         new Date(end).toISOString()
       );
       expect(result.ok).toBe(false);
+      if (result.ok) return;
       expect(result.error).toBe(OVERSIZED_DATE_RANGE_ERROR);
     });
 

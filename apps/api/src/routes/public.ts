@@ -135,7 +135,9 @@ publicRouter.get("/api/usage", async (req, res, next) => {
 
     const usage = await getUsageEvents({
       limit: parsed.data.limit,
-      offset: parsed.data.offset
+      offset: parsed.data.offset,
+      startDate: dateRangeResult.startDate,
+      endDate: dateRangeResult.endDate
     });
 
     res.json({
@@ -176,7 +178,9 @@ publicRouter.get("/api/analytics", async (req, res, next) => {
 
     const analytics = await getAnalyticsSummary({
       recentUsageLimit: parsed.data.recentUsageLimit,
-      recentPaymentLimit: parsed.data.recentPaymentLimit
+      recentPaymentLimit: parsed.data.recentPaymentLimit,
+      startDate: dateRangeResult.startDate,
+      endDate: dateRangeResult.endDate
     });
     res.json(analytics);
   } catch (error) {

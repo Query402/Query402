@@ -127,7 +127,10 @@ protectedRouter.get("/x402/analytics/detailed", (_req, res, next) => {
       return res.status(400).json(dateRangeResult.error);
     }
 
-    const analytics = getDetailedAnalyticsData(cursor, limit);
+    const analytics = getDetailedAnalyticsData(cursor, limit, {
+      startDate: dateRangeResult.startDate,
+      endDate: dateRangeResult.endDate
+    });
     res.json(analytics);
   } catch (error: any) {
     res.status(400).json({

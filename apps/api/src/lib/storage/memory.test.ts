@@ -70,6 +70,37 @@ describe("InMemoryStorageRepository", () => {
     expect(await repository.getPaymentAttempts()).toHaveLength(MAX_PAYMENT_ATTEMPTS);
   });
 
+  it("filters usage and payments to the requested date interval", async () => {
+    const entries = [
+      { suffix: "before", createdAt: "2024-01-01T00:00:00.000Z" },
+      { suffix: "in_range", createdAt: "2024-01-02T12:00:00.000Z" },
+      { suffix: "after", createdAt: "2024-01-05T00:00:00.000Z" }
+    ];
+
+    for (const entry of entries) {
+      await repository.persistPaymentAndUsage({
+        payment: buildTestPaymentAttempt({
+          id: `pay_${entry.suffix}`,
+          createdAt: entry.createdAt
+        }),
+        usage: buildTestUsageEvent({ id: `use_${entry.suffix}`, createdAt: entry.createdAt })
+      });
+    }
+
+    const range = {
+      startDate: new Date("2024-01-02T00:00:00.000Z"),
+      endDate: new Date("2024-01-03T23:59:59.999Z")
+    };
+
+    expect((await repository.getUsageEvents(range)).map((event) => event.id)).toEqual([
+      "use_in_range"
+    ]);
+    expect((await repository.getPaymentAttempts(range)).map((payment) => payment.id)).toEqual([
+      "pay_in_range"
+    ]);
+    expect((await repository.getAnalyticsSummary(range)).totalQueries).toBe(1);
+  });
+
   it("deduplicates idempotency keys and returns cached responses", async () => {
     const first = await repository.acquireIdempotencyLock("key-1", "hash-a", 300);
     expect(first.state).toBe("acquired");
