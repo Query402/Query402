@@ -18,6 +18,7 @@ import {
 import { ProviderCatalogConflictError } from "./lib/pricing.js";
 import { createChallengeRateLimit, isUnpaidX402Request } from "./lib/challenge-rate-limit.js";
 import { createRouteFallback } from "./lib/route-fallback.js";
+import { createRequestIdMiddleware, REQUEST_ID_HEADER } from "./lib/request-id.js";
 
 const UNKNOWN_INTERNAL_ERROR_MESSAGE = "Internal server error";
 
