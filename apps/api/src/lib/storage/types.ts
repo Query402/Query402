@@ -5,12 +5,18 @@ import type {
   SettlementDigest
 } from "@query402/shared";
 
-export interface PaginationOptions {
+/** Inclusive time window applied to stored `createdAt` timestamps. */
+export interface DateRangeFilter {
+  startDate?: Date;
+  endDate?: Date;
+}
+
+export interface PaginationOptions extends DateRangeFilter {
   limit?: number;
   offset?: number;
 }
 
-export interface AnalyticsQueryOptions {
+export interface AnalyticsQueryOptions extends DateRangeFilter {
   recentUsageLimit?: number;
   recentPaymentLimit?: number;
 }

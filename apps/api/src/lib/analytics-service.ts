@@ -24,6 +24,13 @@ interface AnalyticsServiceConfig {
   defaultPageLimit: number;
 }
 
+interface AnalyticsQueryOptions {
+  cursor?: string;
+  limit?: number;
+  startDate?: Date;
+  endDate?: Date;
+}
+
 const DEFAULT_CONFIG: AnalyticsServiceConfig = {
   retentionDays: 90,
   maxPageLimit: 100,
@@ -244,22 +251,48 @@ function filterByPagination(records: UsageEvent[], cursor?: string): UsageEvent[
 }
 
 /**
+ * Restrict usage records to an inclusive date interval before aggregation and
+ * pagination. Used by endpoints that resolve an effective query window.
+ */
+function filterByDateRange(records: UsageEvent[], options: AnalyticsQueryOptions): UsageEvent[] {
+  const { startDate, endDate } = options;
+  if (!startDate && !endDate) {
+    return records;
+  }
+
+  return records.filter((record) => {
+    const recordedAt = new Date(record.createdAt).getTime();
+    if (Number.isNaN(recordedAt)) {
+      return false;
+    }
+    if (startDate && recordedAt < startDate.getTime()) {
+      return false;
+    }
+    if (endDate && recordedAt > endDate.getTime()) {
+      return false;
+    }
+    return true;
+  });
+}
+
+/**
  * Get public analytics response with privacy-safe aggregation and pagination
  */
 export function getPublicAnalytics(
   usage: UsageEvent[],
   payments: PaymentAttempt[],
-  cursorLimit: { cursor?: string; limit?: number } = {},
+  query: AnalyticsQueryOptions = {},
   config: AnalyticsServiceConfig = DEFAULT_CONFIG
 ): PrivacySafeAnalyticsResponse {
-  const limit = Math.min(cursorLimit.limit ?? config.defaultPageLimit, config.maxPageLimit);
+  const limit = Math.min(query.limit ?? config.defaultPageLimit, config.maxPageLimit);
   const paymentMap = buildPaymentMap(payments);
+  const scopedUsage = filterByDateRange(usage, query);
 
   // Get aggregation for all records
-  const aggregation = aggregateAnalytics(usage, payments, config);
+  const aggregation = aggregateAnalytics(scopedUsage, payments, config);
 
   // Filter by cursor for pagination
-  const paginatedRecords = filterByPagination(usage, cursorLimit.cursor);
+  const paginatedRecords = filterByPagination(scopedUsage, query.cursor);
 
   // Take limit + 1 to detect if there are more records
   const recordsToCheck = paginatedRecords.slice(0, limit + 1);
@@ -288,17 +321,18 @@ export function getPublicAnalytics(
 export function getDetailedAnalytics(
   usage: UsageEvent[],
   payments: PaymentAttempt[],
-  cursorLimit: { cursor?: string; limit?: number } = {},
+  query: AnalyticsQueryOptions = {},
   config: AnalyticsServiceConfig = DEFAULT_CONFIG
 ): DetailedAnalyticsResponse {
-  const limit = Math.min(cursorLimit.limit ?? config.defaultPageLimit, config.maxPageLimit);
+  const limit = Math.min(query.limit ?? config.defaultPageLimit, config.maxPageLimit);
   const paymentMap = buildPaymentMap(payments);
+  const scopedUsage = filterByDateRange(usage, query);
 
   // Get aggregation for all records
-  const aggregation = aggregateAnalytics(usage, payments, config);
+  const aggregation = aggregateAnalytics(scopedUsage, payments, config);
 
   // Filter by cursor for pagination
-  const paginatedRecords = filterByPagination(usage, cursorLimit.cursor);
+  const paginatedRecords = filterByPagination(scopedUsage, query.cursor);
 
   // Take limit + 1 to detect if there are more records
   const recordsToCheck = paginatedRecords.slice(0, limit + 1);
