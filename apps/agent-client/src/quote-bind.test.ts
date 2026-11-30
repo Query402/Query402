@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { USDC_TESTNET_ADDRESS, convertToTokenAmount } from "@x402/stellar";
 import { encodePaymentRequiredHeader } from "@x402/core/http";
 import {
@@ -21,6 +21,10 @@ const exactQuote = buildRequestedQuote({
   priceUsd: PRICE_USD,
   network: NETWORK,
   asset: ASSET
+});
+
+afterEach(() => {
+  vi.unstubAllGlobals();
 });
 
 function buildPaymentRequired(overrides: {
@@ -142,8 +146,12 @@ describe("fetchWithQuoteBoundPayment / runPaidQuery quote binding", () => {
       expiresAt: "2099-01-01T00:00:00.000Z"
     });
     const sign = vi.fn().mockResolvedValue({ "PAYMENT-SIGNATURE": "signed-fixture" });
-    let calls = 0;
-    const fetchStub = vi.fn(async (url: RequestInfo | URL) => {
+
+    // In-memory stand-in for the Query402 API on :3001: unpaid probes receive
+    // the 402 challenge, while the paid retry (carrying PAYMENT-SIGNATURE)
+    // settles with 200. fetchValidatedChallenge probes through the global
+    // fetch before signing, so that path is stubbed as well.
+    const fetchStub = vi.fn(async (url: RequestInfo | URL, init?: RequestInit) => {
       const href = String(url);
       if (href.includes("/api/providers")) {
         return new Response(
@@ -153,14 +161,13 @@ describe("fetchWithQuoteBoundPayment / runPaidQuery quote binding", () => {
           { status: 200, headers: { "content-type": "application/json" } }
         );
       }
-      calls += 1;
-      if (calls === 1) {
-        return challengeResponse(paymentRequired);
+      if (new Headers(init?.headers).has("PAYMENT-SIGNATURE")) {
+        return new Response(JSON.stringify({ ok: true, result: { priceUsd: PRICE_USD } }), {
+          status: 200,
+          headers: { "content-type": "application/json", "payment-response": "demo" }
+        });
       }
-      return new Response(JSON.stringify({ ok: true, result: { priceUsd: PRICE_USD } }), {
-        status: 200,
-        headers: { "content-type": "application/json", "payment-response": "demo" }
-      });
+      return challengeResponse(paymentRequired);
     });
 
     process.env.DEMO_MODE = "false";
@@ -168,7 +175,12 @@ describe("fetchWithQuoteBoundPayment / runPaidQuery quote binding", () => {
     process.env.API_BASE_URL = "http://localhost:3001";
     process.env.STELLAR_NETWORK = NETWORK;
     process.env.X402_ASSET = ASSET;
+    // The challenge amount is denominated in 7-decimal token units; keep the
+    // config price ceiling above this fixture so the run exercises quote
+    // binding rather than stopping at the price check.
+    process.env.X402_MAX_PRICE_USD = "1";
     vi.resetModules();
+    vi.stubGlobal("fetch", fetchStub);
 
     const { runPaidQuery: run } = await import("./client.js");
     const result = await run(
