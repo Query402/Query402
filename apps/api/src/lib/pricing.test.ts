@@ -62,12 +62,20 @@ describe("provider pricing", () => {
   });
 
   it("returns provider-specific prices for search, news, and scrape", () => {
-    expect(getProviderById("search.basic")?.priceUsd).toBe(Number(protectedRouteBasePrices["GET /x402/search"].slice(1)));
+    expect(getProviderById("search.basic")?.priceUsd).toBe(
+      Number(protectedRouteBasePrices["GET /x402/search"].slice(1))
+    );
     expect(getProviderById("search.pro")?.priceUsd).toBe(0.02);
-    expect(getProviderById("news.fast")?.priceUsd).toBe(Number(protectedRouteBasePrices["GET /x402/news"].slice(1)));
+    expect(getProviderById("news.fast")?.priceUsd).toBe(
+      Number(protectedRouteBasePrices["GET /x402/news"].slice(1))
+    );
     expect(getProviderById("news.deep")?.priceUsd).toBe(0.03);
-    expect(getProviderById("scrape.page")?.priceUsd).toBe(Number(protectedRouteBasePrices["GET /x402/scrape"].slice(1)));
-    expect(getProviderById("scrape.extract")?.priceUsd).toBe(Number(protectedRouteBasePrices["GET /x402/scrape"].slice(1)) * 2);
+    expect(getProviderById("scrape.page")?.priceUsd).toBe(
+      Number(protectedRouteBasePrices["GET /x402/scrape"].slice(1))
+    );
+    expect(getProviderById("scrape.extract")?.priceUsd).toBe(
+      Number(protectedRouteBasePrices["GET /x402/scrape"].slice(1)) * 2
+    );
   });
 
   it("formats dynamic provider prices consistently", async () => {
@@ -353,7 +361,7 @@ describe("x402 challenge building from catalog integer prices", () => {
     expect(provider).toBeDefined();
     const challenge = buildX402Challenge({
       providerId: provider!.id,
-      catalogPriceMicroUsd: Math.round(provider!.priceUsd * 1_000_000),
+      catalogPriceMicroUsd: Math.round(provider!.priceUsd * 1_000_000)
     });
     expect(challenge.amountMicroUsd).toBe(Math.round(provider!.priceUsd * 1_000_000));
   });
@@ -365,7 +373,7 @@ describe("x402 challenge building from catalog integer prices", () => {
     expect(() =>
       buildX402Challenge({
         providerId: provider!.id,
-        catalogPriceMicroUsd: catalogPriceMicroUsd + 1,
+        catalogPriceMicroUsd: catalogPriceMicroUsd + 1
       })
     ).toThrow();
   });
@@ -374,7 +382,7 @@ describe("x402 challenge building from catalog integer prices", () => {
     expect(() =>
       buildX402Challenge({
         providerId: "search.basic",
-        catalogPriceMicroUsd: 0,
+        catalogPriceMicroUsd: 0
       })
     ).toThrow();
   });
@@ -383,7 +391,7 @@ describe("x402 challenge building from catalog integer prices", () => {
     expect(() =>
       buildX402Challenge({
         providerId: "search.basic",
-        catalogPriceMicroUsd: Number.MAX_SAFE_INTEGER + 1,
+        catalogPriceMicroUsd: Number.MAX_SAFE_INTEGER + 1
       })
     ).toThrow();
   });
