@@ -15,21 +15,27 @@ import { isIdempotencyStorageAvailable } from "../lib/idempotency/service.js";
 import { createChallengeRateLimit } from "../lib/challenge-rate-limit.js";
 import { requireJsonContentType } from "../lib/require-json-content-type.js";
 
-const challengeRequestSchema = z.object({
-  wallet: stellarPublicKeySchema
-});
+const challengeRequestSchema = z
+  .object({
+    wallet: stellarPublicKeySchema
+  })
+  .strict();
 
-const grantRequestSchema = z.object({
-  wallet: stellarPublicKeySchema,
-  challengeId: z.string().uuid(),
-  signature: z.string().min(1)
-});
+const grantRequestSchema = z
+  .object({
+    wallet: stellarPublicKeySchema,
+    challengeId: z.string().uuid(),
+    signature: z.string().min(1)
+  })
+  .strict();
 
-const previewRequestSchema = z.object({
-  wallet: stellarPublicKeySchema,
-  mode: queryModeSchema,
-  provider: z.string().min(1)
-});
+const previewRequestSchema = z
+  .object({
+    wallet: stellarPublicKeySchema,
+    mode: queryModeSchema,
+    provider: z.string().min(1)
+  })
+  .strict();
 
 export const sponsorshipRouter = Router();
 // Declared-JSON check, registered ahead of every POST route below: a body sent as text, a
