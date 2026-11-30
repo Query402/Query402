@@ -1,7 +1,7 @@
 import express from "express";
 import cors from "cors";
 import { publicRouter } from "./routes/public.js";
-import { protectedRouter } from "./routes/protected.js";
+import { protectedRouter, validatePaidQueryLengths } from "./routes/protected.js";
 import { paidRouter } from "./routes/demo.js";
 import { sponsorshipRouter } from "./routes/sponsorship.js";
 import { createX402Middleware } from "./lib/x402.js";
@@ -162,6 +162,7 @@ app.use(
     shouldLimit: isUnpaidX402Request
   })
 );
+app.use(validatePaidQueryLengths);
 app.use(createX402Middleware());
 app.use(protectedRouter);
 app.use(paidRouter);

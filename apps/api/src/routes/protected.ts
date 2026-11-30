@@ -1,5 +1,13 @@
-import { Router } from "express";
-import { searchQuerySchema, newsQuerySchema, scrapeQuerySchema } from "@query402/shared";
+import { Router, type NextFunction, type Request, type Response } from "express";
+import { z } from "zod";
+import {
+  MAX_PROVIDER_ID_LENGTH,
+  MAX_QUERY_LENGTH,
+  MAX_SCRAPE_URL_LENGTH,
+  searchQuerySchema,
+  newsQuerySchema,
+  scrapeQuerySchema
+} from "@query402/shared";
 import { executeQuery } from "../services/query-service.js";
 import { handlePaidX402Route } from "../lib/idempotency/x402.js";
 import { config } from "../lib/config.js";
@@ -8,6 +16,44 @@ import { getPaymentEvidence } from "../lib/payment-evidence.js";
 import { handlePaidX402Route } from "../lib/idempotency/x402.js";
 
 export const protectedRouter = Router();
+
+const searchOrNewsQueryLengthSchema = z.object({
+  provider: z.string().max(MAX_PROVIDER_ID_LENGTH).optional(),
+  q: z.string().max(MAX_QUERY_LENGTH).optional()
+});
+
+const scrapeQueryLengthSchema = z.object({
+  provider: z.string().max(MAX_PROVIDER_ID_LENGTH).optional(),
+  url: z.string().max(MAX_SCRAPE_URL_LENGTH).optional()
+});
+
+const paidQueryLengthSchemas: Record<string, z.ZodTypeAny> = {
+  "/x402/search": searchOrNewsQueryLengthSchema,
+  "/x402/news": searchOrNewsQueryLengthSchema,
+  "/x402/scrape": scrapeQueryLengthSchema
+};
+
+/**
+ * Rejects oversized paid query parameters before x402 payment verification runs.
+ */
+export function validatePaidQueryLengths(req: Request, res: Response, next: NextFunction) {
+  if (req.method !== "GET") {
+    return next();
+  }
+
+  const normalizedPath = req.path.length > 1 ? req.path.replace(/\/+$/, "") : req.path;
+  const schema = paidQueryLengthSchemas[normalizedPath];
+  if (!schema) {
+    return next();
+  }
+
+  const parsed = schema.safeParse(req.query);
+  if (!parsed.success) {
+    return res.status(400).json({ error: parsed.error.flatten(), errorCode: "invalid_query" });
+  }
+
+  return next();
+}
 
 // Prevent browsers and proxies from caching sensitive payment evidence.
 protectedRouter.use((_req, res, next) => {
