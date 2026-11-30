@@ -645,3 +645,67 @@ describe("x402 payment header presence validation - non-demo routes", () => {
     expect(response.body.debug.providerId).toBe("search.pro");
   });
 });
+
+describe("paid query length validation before x402 payment verification", () => {
+  let analyticsDbPath: string;
+  let sponsorshipDbPath: string;
+
+  beforeEach(() => {
+    ({ analyticsDbPath, sponsorshipDbPath } = applyApiTestEnv());
+    vi.resetModules();
+  });
+
+  afterEach(async () => {
+    vi.doUnmock("../lib/x402.js");
+    vi.resetModules();
+    await resetApiTestStorage(analyticsDbPath, sponsorshipDbPath);
+    vi.restoreAllMocks();
+  });
+
+  it("rejects oversized paid query parameters before reaching x402 payment verification", async () => {
+    const x402MiddlewareSpy = vi.fn((_req, res) => {
+      res.status(402).json({ error: "Payment Required" });
+    });
+
+    vi.doMock("../lib/x402.js", () => ({
+      createX402Middleware: () => x402MiddlewareSpy
+    }));
+
+    const { app } = await import("../app.js");
+
+    const overLimitProvider = "p".repeat(MAX_PROVIDER_ID_LENGTH + 1);
+    const overLimitQuery = "q".repeat(MAX_QUERY_LENGTH + 1);
+    const urlPrefix = "https://example.com/";
+    const overLimitUrl = urlPrefix + "u".repeat(MAX_SCRAPE_URL_LENGTH - urlPrefix.length + 1);
+
+    const oversizedRequests = [
+      { route: "/x402/search", query: { provider: overLimitProvider, q: "stellar" } },
+      { route: "/x402/search", query: { provider: "search.basic", q: overLimitQuery } },
+      { route: "/x402/news", query: { provider: overLimitProvider, q: "payments" } },
+      { route: "/x402/news", query: { provider: "news.fast", q: overLimitQuery } },
+      { route: "/x402/scrape", query: { provider: overLimitProvider, url: "https://example.com" } },
+      { route: "/x402/scrape", query: { provider: "scrape.page", url: overLimitUrl } }
+    ];
+
+    for (const reqCase of oversizedRequests) {
+      const response = await request(app)
+        .get(reqCase.route)
+        .query(reqCase.query)
+        .set("payment-signature", "signed-payment-proof");
+
+      expect(response.status).toBe(400);
+      expect(response.body.errorCode).toBe("invalid_query");
+    }
+
+    expect(x402MiddlewareSpy).not.toHaveBeenCalled();
+
+    const atLimitQuery = "q".repeat(MAX_QUERY_LENGTH);
+    const atLimitResponse = await request(app)
+      .get("/x402/search")
+      .query({ provider: "search.basic", q: atLimitQuery })
+      .set("payment-signature", "signed-payment-proof");
+
+    expect(atLimitResponse.status).toBe(402);
+    expect(x402MiddlewareSpy).toHaveBeenCalledTimes(1);
+  });
+});
