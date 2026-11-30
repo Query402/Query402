@@ -30,16 +30,33 @@ export class ChallengeMismatchError extends Error {
 }
 
 /**
+ * Typed refusal when a payment-bearing retry receives a 3xx response.
+ * Never includes Location or payment header values.
+ */
+export class PaidRedirectError extends Error {
+  readonly name = "PaidRedirectError";
+  readonly status: number;
+
+  constructor(status: number) {
+    super(
+      `Payment-bearing request received HTTP ${status} redirect and was refused; redirects are not followed after payment headers are attached.`
+    );
+    this.status = status;
+  }
+}
+
+function isRedirectStatus(status: number): boolean {
+  return status >= 300 && status < 400;
+}
+
+/**
  * Fetch the 402 challenge and compare it to the CLI's own configuration
  * BEFORE any signing happens. Throws ChallengeMismatchError when the
  * server's provider/network/asset/amount disagrees with the config; the
  * signer is never constructed on that path.
  */
-export async function fetchValidatedChallenge(
-  endpoint: string,
-  fetchFn: typeof fetch = fetch
-): Promise<PaymentRequired> {
-  const probe = await fetchFn(endpoint, { method: "GET" });
+export async function fetchValidatedChallenge(endpoint: string): Promise<PaymentRequired> {
+  const probe = await fetch(endpoint, { method: "GET" });
   if (probe.status !== 402) {
     throw new Error(`Expected a 402 challenge from ${endpoint} but got status ${probe.status}.`);
   }
@@ -223,10 +240,18 @@ export async function fetchWithQuoteBoundPayment(
     headers.set(key, value);
   }
 
-  return fetchFn(endpoint, {
+  // Fail closed: never follow redirects once payment material is attached.
+  const paidResponse = await fetchFn(endpoint, {
     ...init,
-    headers
+    headers,
+    redirect: "manual"
   });
+
+  if (isRedirectStatus(paidResponse.status)) {
+    throw new PaidRedirectError(paidResponse.status);
+  }
+
+  return paidResponse;
 }
 
 export async function runPaidQuery(
@@ -257,9 +282,6 @@ export async function runPaidQuery(
       }
       throw error;
     }
-    // When the quote is resolved from the catalog, validate the challenge
-    // before asking for a signature.
-    await fetchValidatedChallenge(endpoint, fetchFn);
   }
 
   const idempotencyKey = getIdempotencyKey(
@@ -301,9 +323,11 @@ export async function runPaidQuery(
             throw new Error("DEMO_CLIENT_SECRET_KEY is required when DEMO_MODE is false");
           }
 
-          // Issue #176: the challenge is validated by fetchWithQuoteBoundPayment
-          // before any signature is constructed; on mismatch the signer is
-          // never constructed.
+          // Issue #176: compare the 402 challenge to this CLI's configuration
+          // BEFORE asking for a signature. This fetches and validates the
+          // challenge; on mismatch it throws and the signer below is never
+          // constructed.
+          await fetchValidatedChallenge(endpoint);
 
           const wallet = deps.createWallet
             ? deps.createWallet(secretKey ?? "test-secret", network)
@@ -332,7 +356,7 @@ export async function runPaidQuery(
           );
         })();
   } catch (error) {
-    if (error instanceof QuoteBindError) {
+    if (error instanceof QuoteBindError || error instanceof PaidRedirectError) {
       throw error;
     }
     if (isNetworkFailure(error)) {

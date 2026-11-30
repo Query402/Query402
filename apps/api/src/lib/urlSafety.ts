@@ -67,10 +67,7 @@ function isBlockedAddress(address: string): boolean {
     return true;
   }
 
-  if (
-    BLOCKED_CLOUD_META.includes(address.toLowerCase()) ||
-    BLOCKED_CLOUD_META.includes(normalized)
-  ) {
+  if (BLOCKED_CLOUD_META.includes(address.toLowerCase()) || BLOCKED_CLOUD_META.includes(normalized)) {
     return true;
   }
 

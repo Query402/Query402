@@ -21,7 +21,10 @@ export class SponsorshipPreviewMismatchError extends Error {
     public readonly expectedAmountUsd: number,
     public readonly actualAmountUsd: number
   ) {
-    super(`preview amount ${expectedAmountUsd} does not match budget amount ${actualAmountUsd}`);
+    super(
+
+      `preview amount ${expectedAmountUsd} does not match budget amount ${actualAmountUsd}`
+    );
   }
 }
 
@@ -37,7 +40,7 @@ export function getDailyWindowStart(now = new Date()): string {
 export function getRetryAfterSeconds(now = new Date()): number {
   const todayStart = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate());
   const tomorrowStart = todayStart + 24 * 60 * 60 * 1000;
-  return Math.max(0, Math.ceil((tomorrowStart - now.getTime()) / 1000));
+  return Math.max(1, Math.ceil((tomorrowStart - now.getTime()) / 1000));
 }
 
 function exceedsBudgetLimit(spentUsd: number, amountUsd: number, limitUsd: number): boolean {
@@ -196,10 +199,7 @@ function roundUsd(value: number): number {
   return Number(value.toFixed(6));
 }
 
-export function readBudgetSnapshot(
-  wallet: string,
-  windowStart = getDailyWindowStart()
-): BudgetSnapshot {
+export function readBudgetSnapshot(wallet: string, windowStart = getDailyWindowStart()): BudgetSnapshot {
   const database = getSponsorshipDb();
   const walletSpentUsd = readSpentUsd(database, "wallet", wallet, windowStart);
   const globalSpentUsd = readSpentUsd(database, "global", null, windowStart);
