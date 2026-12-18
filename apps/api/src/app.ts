@@ -98,6 +98,9 @@ export function handleApiError(
 export const app = express();
 
 app.disable("x-powered-by");
+// req.ip must never be derived from client-supplied forwarding headers. Rate limits
+// resolve the client through TRUSTED_PROXIES instead (see lib/client-address.ts).
+app.set("trust proxy", false);
 
 const defaultDevelopmentOrigins = [
   "http://localhost:5173",
@@ -159,7 +162,8 @@ app.use(
   createChallengeRateLimit({
     limit: config.CHALLENGE_RATE_LIMIT_PER_MINUTE,
     maxClients: config.CHALLENGE_RATE_LIMIT_MAX_CLIENTS,
-    shouldLimit: isUnpaidX402Request
+    shouldLimit: isUnpaidX402Request,
+    trustedProxies: config.trustedProxies
   })
 );
 app.use(createX402Middleware());
