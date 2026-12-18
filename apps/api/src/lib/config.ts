@@ -4,6 +4,7 @@ import path from "node:path";
 import { z } from "zod";
 import { credentialFreeHttpUrlSchema } from "@query402/shared";
 import { resolveApiDataPath } from "./storage/paths.js";
+import { parseTrustedProxies } from "./client-address.js";
 
 function normalizeOrigin(origin: string) {
   return origin.trim().replace(/\/+$/, "").toLowerCase();
@@ -65,6 +66,10 @@ const envSchema = z.object({
   X402_PAY_TO_ADDRESS: z.string().min(10, "X402_PAY_TO_ADDRESS is required").optional(),
   API_BASE_URL: credentialFreeHttpUrlSchema.default("http://localhost:3001"),
   CORS_ORIGINS: z.string().optional(),
+  // Empty (default): X-Forwarded-For / Forwarded are ignored and rate limits key on
+  // the socket peer. Set only to the proxies that sit in front of the API.
+  TRUSTED_PROXIES: z.string().optional(),
+  TRUSTED_PROXY_HEADER: z.enum(["x-forwarded-for", "forwarded"]).default("x-forwarded-for"),
   DEMO_CLIENT_SECRET_KEY: z.string().optional(),
   DEMO_CLIENT_PUBLIC_KEY: z.string().optional(),
   BRAVE_API_KEY: z.string().optional(),
@@ -99,6 +104,7 @@ const env = parsed.data;
 export const config = {
   ...env,
   corsOrigins: parseCorsOrigins(env.CORS_ORIGINS),
+  trustedProxies: parseTrustedProxies(env.TRUSTED_PROXIES, env.TRUSTED_PROXY_HEADER),
   groqModel: env.GROQ_MODEL?.trim() || "llama-3.3-70b-versatile",
   demoMode: env.DEMO_MODE === "true",
   sponsorshipEnabled: env.SPONSORSHIP_ENABLED === "true",

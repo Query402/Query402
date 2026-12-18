@@ -89,6 +89,8 @@ Copy `.env.example` to `.env` and fill values:
 - `API_BASE_URL`
 - `VITE_API_BASE_URL`
 - `CORS_ORIGINS` (comma-separated allowed origins for API in production; limited to 100 unique normalized origins and 8,192 UTF-8 bytes total. The API fails startup if either limit is exceeded.)
+- `TRUSTED_PROXIES` (comma-separated IPs, CIDR ranges, or the presets `loopback`, `linklocal`, `uniquelocal`; at most 100 entries). Empty by default, which makes rate limits key on the TCP peer and ignore `X-Forwarded-For` / `Forwarded`, so clients cannot pick their own identity. Set it only to the proxies in front of the API (for example your load balancer's range); forwarding headers are then honored only for hops appended by those proxies.
+- `TRUSTED_PROXY_HEADER` (`x-forwarded-for` by default, or `forwarded` for RFC 7239). Only the selected header is read.
 - `DEMO_MODE` (`true` for deterministic demo reliability)
 - Optional keys: `BRAVE_API_KEY`, `SERPAPI_API_KEY`, `NEWS_API_KEY`, `GROQ_API_KEY`, `GROQ_MODEL`
 
