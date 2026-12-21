@@ -4,6 +4,7 @@ import type {
   PaymentProofLinks as SharedPaymentProofLinks,
   PrivacySafeAnalyticsResponse,
   ProviderDefinition,
+  ProviderResultItem,
   QueryMode,
   QueryResult
 } from "@query402/shared";
@@ -154,4 +155,38 @@ export interface EvidenceCheckItem {
   label: string;
   status: "pass" | "warn" | "pending";
   detail?: string;
+}
+
+/** One supported result link in the source directory (issue #370). */
+export interface SourceDirectoryEntry {
+  /** 1-based position in the original result ranking. */
+  rank: number;
+  item: ProviderResultItem;
+  /** Normalized hostname: lower-case, no trailing dot, IDNA/punycode form. */
+  hostname: string;
+  /** Rank of the first entry with the same URL, when this is a duplicate. */
+  duplicateOfRank: number | null;
+}
+
+export interface SourceDirectoryGroup {
+  hostname: string;
+  /** Entries in original ranking order. */
+  entries: SourceDirectoryEntry[];
+  count: number;
+  /** Best (lowest) original rank in the group; groups sort by this. */
+  bestRank: number;
+}
+
+export interface SourceDirectoryMalformedLink {
+  rank: number;
+  item: ProviderResultItem;
+  reason: "invalid-url" | "unsupported-protocol" | "missing-hostname";
+}
+
+export interface SourceDirectory {
+  /** Groups ordered by their best original rank, preserving source ranking. */
+  groups: SourceDirectoryGroup[];
+  malformed: SourceDirectoryMalformedLink[];
+  totalLinks: number;
+  supportedCount: number;
 }

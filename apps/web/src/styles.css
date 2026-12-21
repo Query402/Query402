@@ -2911,3 +2911,76 @@ body {
   color: #f87171;
   filter: drop-shadow(0 0 4px rgba(248, 113, 113, 0.3));
 }
+
+.source-directory {
+  margin-top: 0.6rem;
+  border: 1px solid rgba(130, 161, 200, 0.2);
+  border-radius: 11px;
+  background: rgba(12, 17, 27, 0.72);
+  padding: 0.62rem;
+}
+
+.source-directory-head h3 {
+  margin: 0;
+  color: #e9f3ff;
+  font-size: 0.86rem;
+}
+
+.source-directory-count {
+  margin: 0.25rem 0 0;
+  color: #90a4c0;
+  font-size: 0.72rem;
+}
+
+.source-directory-controls {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin-top: 0.5rem;
+}
+
+.source-directory-field {
+  display: grid;
+  gap: 0.2rem;
+  flex: 1 1 10rem;
+}
+
+.source-directory-field label {
+  color: #90a4c0;
+  font-size: 0.68rem;
+}
+
+.source-directory-field input,
+.source-directory-field select {
+  background: rgba(8, 13, 22, 0.9);
+  border: 1px solid rgba(130, 161, 200, 0.35);
+  border-radius: 8px;
+  color: #e9f3ff;
+  font-size: 0.78rem;
+  padding: 0.35rem 0.45rem;
+}
+
+.source-directory-group h4,
+.source-directory-malformed h4 {
+  margin: 0.55rem 0 0.25rem;
+  color: #e9f3ff;
+  font-size: 0.78rem;
+}
+
+.source-directory-group ul,
+.source-directory-malformed ul {
+  margin: 0;
+  padding-left: 1rem;
+  color: #90a4c0;
+  font-size: 0.78rem;
+}
+
+.source-directory-group a {
+  color: #7fdbff;
+  text-decoration: none;
+}
+
+.source-directory-rank {
+  color: #90a4c0;
+  font-size: 0.68rem;
+}

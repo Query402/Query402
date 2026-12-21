@@ -45,6 +45,7 @@ import {
 } from "../lib/receipt.js";
 import { WalletSessionMachine, FreighterAdapter, type WalletState } from "../lib/wallet/index.js";
 import PaymentEvidenceBanner from "../components/PaymentEvidenceBanner.js";
+import SourceDirectory from "../components/SourceDirectory.js";
 import { formatFreshTimestamp, isFreshTimestamp } from "../lib/freshness.js";
 
 const modeLabels: Record<QueryMode, string> = {
@@ -914,6 +915,11 @@ export default function ControlDeckPage() {
                     ) : null}
                   </div>
                 </div>
+
+                <SourceDirectory
+                  key={`${result.result.traceId}-${result.result.timestamp}`}
+                  items={result.result.items}
+                />
 
                 <div className="item-stack">
                   {result.result.items.map((item) => (
