@@ -12,6 +12,7 @@ const PRICE_USD = 0.01;
 const AMOUNT = convertToTokenAmount(PRICE_USD.toFixed(7));
 const PAYMENT_HEADER_VALUE = "signed-payment-fixture-secret-value";
 const ENDPOINT = "http://localhost:3001/x402/search?provider=search.basic&q=stellar";
+const ORIGINAL_MAX_PRICE_USD = process.env.X402_MAX_PRICE_USD;
 
 const exactQuote = buildRequestedQuote({
   provider: PROVIDER,
@@ -196,6 +197,141 @@ describe("runPaidQuery error handling", () => {
   });
 });
 
+describe("runPaidQuery progress observer", () => {
+  beforeEach(() => {
+    process.env.API_BASE_URL = "http://localhost:3001";
+    process.env.DEMO_MODE = "true";
+    vi.resetModules();
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+    if (ORIGINAL_MAX_PRICE_USD === undefined) delete process.env.X402_MAX_PRICE_USD;
+    else process.env.X402_MAX_PRICE_USD = ORIGINAL_MAX_PRICE_USD;
+  });
+
+  it("reports response timing and exactly one successful terminal outcome", async () => {
+    const observer = vi.fn();
+    const fetchStub = vi.fn().mockResolvedValue(
+      new Response(JSON.stringify({ result: { priceUsd: 0.01 } }), {
+        status: 200,
+        headers: { "content-type": "application/json" }
+      })
+    );
+    const { runPaidQuery } = await import("./client.js");
+
+    await runPaidQuery(
+      { mode: "search", provider: "search.basic", query: "private query" },
+      { fetch: fetchStub as unknown as typeof fetch, observer }
+    );
+
+    expect(observer.mock.calls.map(([event]) => event)).toEqual([
+      { type: "stage", stage: "response", status: "started", elapsedMs: 0 },
+      expect.objectContaining({ type: "stage", stage: "response", status: "completed" }),
+      expect.objectContaining({ type: "outcome", outcome: "success" })
+    ]);
+    expect(observer.mock.calls.filter(([event]) => event.type === "outcome")).toHaveLength(1);
+    expect(JSON.stringify(observer.mock.calls)).not.toContain("private query");
+  });
+
+  it("preserves cancellation and emits one failed outcome", async () => {
+    const observer = vi.fn();
+    const controller = new AbortController();
+    controller.abort();
+    const fetchStub = vi.fn().mockRejectedValue(new DOMException("Aborted", "AbortError"));
+    const { runPaidQuery } = await import("./client.js");
+
+    await expect(
+      runPaidQuery(
+        {
+          mode: "search",
+          provider: "search.basic",
+          query: "cancelled",
+          signal: controller.signal
+        },
+        { fetch: fetchStub as unknown as typeof fetch, observer }
+      )
+    ).rejects.toMatchObject({ name: "AbortError" });
+    expect(observer.mock.calls.filter(([event]) => event.type === "outcome")).toEqual([
+      [expect.objectContaining({ type: "outcome", outcome: "failure" })]
+    ]);
+  });
+
+  it("reports quote mismatch as a failed challenge stage without constructing a wallet", async () => {
+    process.env.DEMO_MODE = "false";
+    process.env.X402_MAX_PRICE_USD = "0.05";
+    vi.resetModules();
+    const observer = vi.fn();
+    const challenge = {
+      x402Version: 2,
+      resource: {
+        url: "http://localhost:3001/x402/search?provider=search.basic",
+        description: "search",
+        mimeType: "application/json"
+      },
+      accepts: [
+        {
+          scheme: "exact",
+          network: "stellar:testnet",
+          asset: "USDC",
+          amount: "100000",
+          payTo: "GBBB",
+          maxTimeoutSeconds: 60
+        }
+      ]
+    };
+    const response = new Response(JSON.stringify({ error: "Payment Required" }), {
+      status: 402,
+      headers: {
+        "content-type": "application/json",
+        "payment-required": Buffer.from(JSON.stringify(challenge)).toString("base64")
+      }
+    });
+    const fetchStub = vi.fn().mockResolvedValue(response);
+    const { runPaidQuery, ChallengeMismatchError } = await import("./client.js");
+
+    await expect(
+      runPaidQuery(
+        { mode: "search", provider: PROVIDER, query: "stellar" },
+        {
+          quote: exactQuote,
+          fetch: fetchStub as unknown as typeof fetch,
+          createPaymentHeaders: async () => ({ "PAYMENT-SIGNATURE": "must-not-be-created" }),
+          observer
+        }
+      )
+    ).rejects.toBeInstanceOf(ChallengeMismatchError);
+
+    expect(fetchStub).toHaveBeenCalledTimes(1);
+    expect(observer.mock.calls.map(([event]) => event)).toContainEqual(
+      expect.objectContaining({ type: "stage", stage: "challenge", status: "failed" })
+    );
+    expect(observer.mock.calls.filter(([event]) => event.type === "outcome")).toHaveLength(1);
+  });
+
+  it("isolates observer exceptions from the paid query", async () => {
+    const fetchStub = vi.fn().mockResolvedValue(
+      new Response(JSON.stringify({ result: { priceUsd: 0.01 } }), {
+        status: 200,
+        headers: { "content-type": "application/json" }
+      })
+    );
+    const observer = vi.fn(() => {
+      throw new Error("observer failure");
+    });
+    const { runPaidQuery } = await import("./client.js");
+
+    await expect(
+      runPaidQuery(
+        { mode: "search", provider: "search.basic", query: "stellar" },
+        { fetch: fetchStub as unknown as typeof fetch, observer }
+      )
+    ).resolves.toMatchObject({ status: 200 });
+    expect(observer).toHaveBeenCalled();
+  });
+});
+
 describe("fetchWithQuoteBoundPayment redirect refusal", () => {
   const redirectCases: Array<{
     name: string;
@@ -250,18 +386,13 @@ describe("fetchWithQuoteBoundPayment redirect refusal", () => {
       const client = new x402Client();
 
       try {
-        await fetchWithQuoteBoundPayment(
-          ENDPOINT,
-          { method: "GET" },
-          exactQuote,
-          {
-            fetch: fetchStub as unknown as typeof fetch,
-            client,
-            createPaymentHeaders: async () => ({
-              "PAYMENT-SIGNATURE": PAYMENT_HEADER_VALUE
-            })
-          }
-        );
+        await fetchWithQuoteBoundPayment(ENDPOINT, { method: "GET" }, exactQuote, {
+          fetch: fetchStub as unknown as typeof fetch,
+          client,
+          createPaymentHeaders: async () => ({
+            "PAYMENT-SIGNATURE": PAYMENT_HEADER_VALUE
+          })
+        });
         expect.unreachable("expected PaidRedirectError");
       } catch (error) {
         expect(error).toBeInstanceOf(PaidRedirectError);
@@ -300,18 +431,13 @@ describe("fetchWithQuoteBoundPayment redirect refusal", () => {
     });
 
     const client = new x402Client();
-    const response = await fetchWithQuoteBoundPayment(
-      ENDPOINT,
-      { method: "GET" },
-      exactQuote,
-      {
-        fetch: fetchStub as unknown as typeof fetch,
-        client,
-        createPaymentHeaders: async () => ({
-          "PAYMENT-SIGNATURE": PAYMENT_HEADER_VALUE
-        })
-      }
-    );
+    const response = await fetchWithQuoteBoundPayment(ENDPOINT, { method: "GET" }, exactQuote, {
+      fetch: fetchStub as unknown as typeof fetch,
+      client,
+      createPaymentHeaders: async () => ({
+        "PAYMENT-SIGNATURE": PAYMENT_HEADER_VALUE
+      })
+    });
 
     expect(response.status).toBe(200);
     expect(fetchStub.mock.calls[1]?.[1]).toMatchObject({ redirect: "manual" });

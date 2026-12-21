@@ -1,4 +1,8 @@
+import { readFileSync } from "node:fs";
 import { runPaidQuery } from "./client.js";
+import type { PaidQueryProgressEvent } from "./client.js";
+import { formatBatchPreview, previewBatch } from "./preview.js";
+import { formatTranscriptSummary, summarizeTranscriptFile } from "./transcript-summary.js";
 
 export type QueryMode = "search" | "news" | "scrape";
 
@@ -40,10 +44,20 @@ function usage() {
   console.log('  npm run cli -- search "latest soroban updates" --provider search.basic');
   console.log('  npm run cli -- news "stablecoin micropayments" --provider news.fast');
   console.log('  npm run cli -- scrape "https://example.com" --provider scrape.page');
+  console.log("  npm run cli -- transcript-summary <receipts.jsonl> [--json]");
+  console.log(
+    "  npm run cli -- preview --catalog <catalog.json> --batch <batch.json> [--limit USD] [--json]"
+  );
   console.log("Options:");
   console.log("  --help, -h         Show this help and exit");
   console.log("  --provider <id>    Provider ID (default: search.basic / news.fast / scrape.page)");
-  console.log("  --receipt, --json  Output structured JSON receipt only");
+  console.log("  --receipt, --json  Output JSON (query receipt, transcript summary, or preview)");
+  console.log("  --progress         Show safe lifecycle timing on stderr");
+  console.log("Preview inputs are local JSON files; preview never calls the API or wallet.");
+  console.log(
+    'Catalog JSON: {"providers":[{"id":"search.basic","category":"search","priceUsd":0.01}]}'
+  );
+  console.log('Batch JSON: [{"provider":"search.basic","mode":"search","count":2}]');
   console.log("");
   console.log("Payment safety (env):");
   console.log("  X402_MAX_PRICE_USD  Max price per query the CLI will sign (default 0.05)");
@@ -86,6 +100,20 @@ export function buildReceipt(input: {
   };
 }
 
+export function formatProgressEvent(event: PaidQueryProgressEvent): string {
+  if (event.type === "outcome") {
+    return `[progress] run ${event.outcome} in ${event.elapsedMs}ms`;
+  }
+  if (event.status === "started") {
+    return `[progress] ${event.stage} started`;
+  }
+  return `[progress] ${event.stage} ${event.status} in ${event.elapsedMs}ms`;
+}
+
+function readJsonFile(filePath: string): unknown {
+  return JSON.parse(readFileSync(filePath, "utf8")) as unknown;
+}
+
 async function main() {
   const args = process.argv.slice(2);
   const modeArg = args[0];
@@ -100,6 +128,32 @@ async function main() {
   if (hasFlag("--version", args) || hasFlag("-V", args)) {
     console.log("query402-agent-client/0.1.0");
     process.exit(0);
+  }
+
+  if (modeArg === "transcript-summary") {
+    const transcriptPath = term && !term.startsWith("--") ? term : readArg("--input", args);
+    if (!transcriptPath) {
+      throw new Error("Usage: transcript-summary <receipts.jsonl> [--json]");
+    }
+    const summary = await summarizeTranscriptFile(transcriptPath);
+    console.log(receiptMode ? JSON.stringify(summary, null, 2) : formatTranscriptSummary(summary));
+    return;
+  }
+
+  if (modeArg === "preview") {
+    const catalogPath = readArg("--catalog", args);
+    const batchPath = readArg("--batch", args);
+    if (!catalogPath || !batchPath) {
+      throw new Error("Usage: preview --catalog <catalog.json> --batch <batch.json> [--limit USD]");
+    }
+    const preview = previewBatch(
+      readJsonFile(catalogPath),
+      readJsonFile(batchPath),
+      readArg("--limit", args)
+    );
+    console.log(receiptMode ? JSON.stringify(preview, null, 2) : formatBatchPreview(preview));
+    if (preview.invalidRows > 0) process.exitCode = 1;
+    return;
   }
 
   if (!modeArg || !["search", "news", "scrape"].includes(modeArg)) {
@@ -124,12 +178,21 @@ async function main() {
     (mode === "search" ? "search.basic" : mode === "news" ? "news.fast" : "scrape.page");
 
   const start = Date.now();
-  const result = await runPaidQuery({
-    mode,
-    provider,
-    query: mode === "scrape" ? undefined : term,
-    url: mode === "scrape" ? term : undefined
-  });
+  const result = await runPaidQuery(
+    {
+      mode,
+      provider,
+      query: mode === "scrape" ? undefined : term,
+      url: mode === "scrape" ? term : undefined
+    },
+    hasFlag("--progress", args)
+      ? {
+          observer: (event) => {
+            console.error(formatProgressEvent(event));
+          }
+        }
+      : {}
+  );
   const latencyMs = Date.now() - start;
 
   const payload = result.body as Record<string, unknown>;
