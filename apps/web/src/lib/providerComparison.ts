@@ -311,6 +311,12 @@ export function reconcileProviderSelection(input: {
   selectedProviderId: string | null;
   defaultProviderId?: string | null;
 }): ProviderSelectionReconciliation {
+  // An empty catalog carries no information yet (for example before the first
+  // load), so it must not invalidate the current selection.
+  if (input.providers.length === 0) {
+    return { selectedProviderId: input.selectedProviderId, changed: false, reason: "kept" };
+  }
+
   const selectableIds = input.providers
     .filter((provider) => isSelectableProvider(provider, input.mode))
     .map((provider) => readNonEmptyString(provider.id)!);

@@ -267,6 +267,21 @@ describe("reconcileProviderSelection", () => {
     });
   });
 
+  test("keeps the current selection while the catalog is empty", () => {
+    const result = reconcileProviderSelection({
+      providers: [],
+      mode: "search",
+      selectedProviderId: "search.basic",
+      defaultProviderId: "search.basic"
+    });
+
+    assert.deepEqual(result, {
+      selectedProviderId: "search.basic",
+      changed: false,
+      reason: "kept"
+    });
+  });
+
   test("never keeps a disabled provider and clears the selection when nothing matches", () => {
     assert.equal(isSelectableProvider(searchProvider({ enabled: false }), "search"), false);
 
