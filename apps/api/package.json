@@ -19,6 +19,8 @@
     "test:coverage": "vitest run --coverage --test-timeout=30000",
     "test:watch": "vitest",
     "migrate:analytics": "tsx src/scripts/migrate-db-json.ts",
+    "precompare:catalog": "npm --prefix ../../packages/shared run build",
+    "compare:catalog": "tsx src/scripts/compare-catalog.ts",
     "lint": "eslint src",
     "format": "prettier --write src",
     "format:check": "prettier --check src"

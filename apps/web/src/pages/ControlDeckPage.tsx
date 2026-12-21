@@ -45,6 +45,13 @@ import {
 } from "../lib/receipt.js";
 import { WalletSessionMachine, FreighterAdapter, type WalletState } from "../lib/wallet/index.js";
 import PaymentEvidenceBanner from "../components/PaymentEvidenceBanner.js";
+import ProviderComparisonPanel from "../components/ProviderComparisonPanel.js";
+import {
+  buildProviderComparison,
+  reconcileProviderSelection,
+  resolveComparisonFocus,
+  transferProviderSelection
+} from "../lib/providerComparison.js";
 import { formatFreshTimestamp, isFreshTimestamp } from "../lib/freshness.js";
 
 const modeLabels: Record<QueryMode, string> = {
@@ -146,6 +153,8 @@ export default function ControlDeckPage() {
   const [urlInput, setUrlInput] = useState("https://developers.stellar.org");
   const [providers, setProviders] = useState<ProviderDefinition[]>([]);
   const [selectedProvider, setSelectedProvider] = useState<string>(modeDefaultProvider.search);
+  const [comparisonFocusId, setComparisonFocusId] = useState<string | null>(null);
+  const [comparisonAnnouncement, setComparisonAnnouncement] = useState("");
   const [result, setResult] = useState<PaidQueryResponse | null>(null);
   const [analytics, setAnalytics] = useState<AnalyticsResponse | null>(null);
   const [privacySafeAnalytics, setPrivacySafeAnalytics] =
@@ -164,7 +173,9 @@ export default function ControlDeckPage() {
   const [isPreviewLoading, setIsPreviewLoading] = useState(false);
   const [demoMode, setDemoMode] = useState(false);
   const budgetGateRef = useRef(new BudgetGate());
-  const [budgetGateDecision, setBudgetGateDecision] = useState(() => budgetGateRef.current.decision);
+  const [budgetGateDecision, setBudgetGateDecision] = useState(
+    () => budgetGateRef.current.decision
+  );
 
   const modeProviders = useMemo(
     () => providers.filter((provider) => provider.category === mode && provider.enabled),
@@ -174,6 +185,14 @@ export default function ControlDeckPage() {
   const selectedProviderDetails = useMemo(
     () => modeProviders.find((provider) => provider.id === selectedProvider),
     [modeProviders, selectedProvider]
+  );
+
+  const providerComparison = useMemo(
+    () =>
+      buildProviderComparison(providers, mode, {
+        selectedProviderId: selectedProvider || null
+      }),
+    [providers, mode, selectedProvider]
   );
 
   const activeInput = mode === "scrape" ? urlInput : queryInput;
@@ -375,11 +394,50 @@ export default function ControlDeckPage() {
   }, []);
 
   useEffect(() => {
-    const first = modeProviders[0];
-    if (first && !modeProviders.some((provider) => provider.id === selectedProvider)) {
-      setSelectedProvider(first.id);
+    const reconciliation = reconcileProviderSelection({
+      providers,
+      mode,
+      selectedProviderId: selectedProvider || null,
+      defaultProviderId: modeDefaultProvider[mode]
+    });
+
+    if (reconciliation.changed) {
+      setSelectedProvider(reconciliation.selectedProviderId ?? "");
     }
-  }, [modeProviders, selectedProvider]);
+  }, [providers, mode, selectedProvider]);
+
+  useEffect(() => {
+    setComparisonFocusId((current) => {
+      const next = resolveComparisonFocus(
+        providerComparison.rows,
+        current,
+        selectedProvider || null
+      );
+      return next === current ? current : next;
+    });
+  }, [providerComparison, selectedProvider]);
+
+  function handleTransferProvider(providerId: string) {
+    try {
+      const transfer = transferProviderSelection({
+        rows: providerComparison.rows,
+        mode,
+        providerId,
+        onSelect: setSelectedProvider
+      });
+      const row = providerComparison.rows.find((entry) => entry.id === transfer.providerId);
+      setComparisonFocusId(transfer.providerId);
+      setComparisonAnnouncement(
+        `${row?.nameLabel ?? transfer.providerId} is selected for the ${modeLabels[mode]} query form. No query has been submitted.`
+      );
+    } catch (transferError) {
+      setComparisonAnnouncement(
+        transferError instanceof Error
+          ? transferError.message
+          : "Provider selection could not be transferred"
+      );
+    }
+  }
 
   useEffect(() => {
     if (!walletConnected && paymentMode === "sponsored") {
@@ -431,9 +489,10 @@ export default function ControlDeckPage() {
           return;
         }
         setPreview(null);
-        const reason = err instanceof Error && err.name !== "AbortError"
-          ? err.message
-          : "Grant preview unavailable";
+        const reason =
+          err instanceof Error && err.name !== "AbortError"
+            ? err.message
+            : "Grant preview unavailable";
         setPreviewError(reason);
         budgetGateRef.current.applyError(requestId, reason);
         setBudgetGateDecision(budgetGateRef.current.decision);
@@ -749,6 +808,16 @@ export default function ControlDeckPage() {
             )}
           </div>
 
+          <ProviderComparisonPanel
+            mode={mode}
+            comparison={providerComparison}
+            selectedProviderId={selectedProvider || null}
+            focusedProviderId={comparisonFocusId}
+            announcement={comparisonAnnouncement}
+            onFocusChange={setComparisonFocusId}
+            onTransfer={handleTransferProvider}
+          />
+
           <div className="action-row preflight">
             <div>
               <p className="action-label">Provider lock</p>
@@ -793,7 +862,9 @@ export default function ControlDeckPage() {
               {isLoading || walletState.status === "signing" ? "Executing..." : "Run paid query"}
               <TerminalSquare size={16} />
             </button>
-            {paymentMode === "sponsored" && !budgetGateDecision.allowed && budgetGateDecision.reason ? (
+            {paymentMode === "sponsored" &&
+            !budgetGateDecision.allowed &&
+            budgetGateDecision.reason ? (
               <p className="error-box" data-testid="budget-gate-reason">
                 {budgetGateDecision.reason}
               </p>
