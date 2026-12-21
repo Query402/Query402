@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ChangeEvent, type ReactNode } from "react";
 import type { ProviderDefinition, QueryMode, SponsorshipPreview } from "@query402/shared";
 import {
   Activity,
@@ -13,6 +13,7 @@ import {
   Download,
   Gauge,
   Home,
+  Printer,
   Radar,
   ReceiptText,
   ShieldCheck,
@@ -35,16 +36,29 @@ import {
   fetchSponsorshipPreview,
   runSponsoredPaidQuery
 } from "../lib/sponsorship.js";
-import { runWalletPaidQuery } from "../lib/x402.js";
 import {
+  QUOTE_AMOUNT_DECIMALS,
+  QuoteCheckout,
+  buildQuoteContextKey,
+  buildQuoteSnapshot,
+  runWalletPaidQuery,
+  type QuoteCheckoutState,
+  type QuoteDifference,
+  type QuoteSnapshot
+} from "../lib/x402.js";
+import {
+  buildPrintSummary,
   buildReceipt,
   copyReceiptToClipboard,
   downloadReceipt,
+  inspectReceiptFile,
+  type ReceiptInspection,
   type ReceiptPaymentMode,
   receiptFilename
 } from "../lib/receipt.js";
 import { WalletSessionMachine, FreighterAdapter, type WalletState } from "../lib/wallet/index.js";
 import PaymentEvidenceBanner from "../components/PaymentEvidenceBanner.js";
+import PrintSummary from "../components/PrintSummary.js";
 import { formatFreshTimestamp, isFreshTimestamp } from "../lib/freshness.js";
 
 const modeLabels: Record<QueryMode, string> = {
@@ -59,8 +73,15 @@ const modeDefaultProvider: Record<QueryMode, string> = {
   scrape: "scrape.page"
 };
 
+const receiptBadgeLabel: Record<ReceiptPaymentMode, string> = {
+  wallet: "Wallet",
+  sponsored: "Sponsored",
+  demo: "Demo"
+};
+
 const TOKEN_SYMBOL = "USDC";
 const TOKEN_DECIMALS = 7;
+const DEFAULT_NETWORK = "Test SDF Network ; September 2015";
 
 function toTokenBaseUnits(amountUsd: number) {
   const normalizedAmount = amountUsd.toFixed(TOKEN_DECIMALS);
@@ -165,6 +186,15 @@ export default function ControlDeckPage() {
   const [demoMode, setDemoMode] = useState(false);
   const budgetGateRef = useRef(new BudgetGate());
   const [budgetGateDecision, setBudgetGateDecision] = useState(() => budgetGateRef.current.decision);
+  const [receiptInspection, setReceiptInspection] = useState<ReceiptInspection | null>(null);
+  const [isInspectingReceipt, setIsInspectingReceipt] = useState(false);
+  const quoteCheckoutRef = useRef<QuoteCheckout | null>(null);
+  if (!quoteCheckoutRef.current) {
+    quoteCheckoutRef.current = new QuoteCheckout();
+  }
+  const [quoteCheckout, setQuoteCheckout] = useState<QuoteCheckoutState>(() =>
+    quoteCheckoutRef.current!.getState()
+  );
 
   const modeProviders = useMemo(
     () => providers.filter((provider) => provider.category === mode && provider.enabled),
@@ -178,6 +208,7 @@ export default function ControlDeckPage() {
 
   const activeInput = mode === "scrape" ? urlInput : queryInput;
   const walletConnected = walletState.status === "connected";
+  const activeNetwork = walletState.network ?? healthDiagnostics?.network ?? DEFAULT_NETWORK;
   const estimatedTokenAmount =
     selectedProviderDetails?.priceUsd.toFixed(TOKEN_DECIMALS) ?? "0.0000000";
   const estimatedTokenBaseUnits = selectedProviderDetails
@@ -300,6 +331,13 @@ export default function ControlDeckPage() {
     return buildReceipt({ response: result, userPaymentMode: paymentMode });
   }, [result, paymentMode]);
 
+  const printSummary = useMemo(() => {
+    if (!receipt) {
+      return null;
+    }
+    return buildPrintSummary({ receipt, result: result?.result ?? null });
+  }, [receipt, result]);
+
   useEffect(() => {
     if (!receiptFeedback) {
       return;
@@ -337,12 +375,6 @@ export default function ControlDeckPage() {
       setError(copyError instanceof Error ? copyError.message : "Failed to copy receipt");
     }
   }
-
-  const receiptBadgeLabel: Record<ReceiptPaymentMode, string> = {
-    wallet: "Wallet",
-    sponsored: "Sponsored",
-    demo: "Demo"
-  };
 
   const receiptHintForCurrent = result
     ? `Share this receipt in the SCF issue thread to prove the ${receipt?.payment.mode ?? "wallet"} payment trail.`
@@ -454,49 +486,168 @@ export default function ControlDeckPage() {
     selectedProvider
   ]);
 
+  const checkoutContextKey = useMemo(
+    () =>
+      buildQuoteContextKey({
+        mode,
+        provider: selectedProvider,
+        paymentMode,
+        walletAddress: walletState.address,
+        query: mode === "scrape" ? undefined : queryInput,
+        url: mode === "scrape" ? urlInput : undefined
+      }),
+    [mode, selectedProvider, paymentMode, walletState.address, queryInput, urlInput]
+  );
+
+  // Any form or wallet account change invalidates an outstanding quote review.
+  useEffect(() => {
+    if (quoteCheckoutRef.current?.invalidate(checkoutContextKey)) {
+      setQuoteCheckout(quoteCheckoutRef.current.getState());
+    }
+  }, [checkoutContextKey]);
+
+  function normalizePaymentError(message: string | null): string {
+    if (!message) {
+      return "Query failed";
+    }
+    return message.toLowerCase().includes("reject") ? "Transaction rejected by user" : "Query failed";
+  }
+
+  async function executePaidQuery() {
+    const data =
+      paymentMode === "wallet"
+        ? await runWalletPaidQuery({
+            apiBaseUrl: API_BASE_URL,
+            mode,
+            provider: selectedProvider,
+            query: mode === "scrape" ? undefined : queryInput,
+            url: mode === "scrape" ? urlInput : undefined,
+            wallet: walletMachine
+          })
+        : await runSponsoredPaidQuery({
+            apiBaseUrl: API_BASE_URL,
+            mode,
+            provider: selectedProvider,
+            query: mode === "scrape" ? undefined : queryInput,
+            url: mode === "scrape" ? urlInput : undefined,
+            walletAddress: walletState.address!
+          });
+
+    setResult(data);
+    return data;
+  }
+
+  async function refreshQuoteSnapshot() {
+    const [providersResponse, health] = await Promise.all([
+      fetchJson<{ providers: ProviderDefinition[] }>(`${API_BASE_URL}/api/providers`),
+      fetchHealth(API_BASE_URL)
+    ]);
+    const refreshedProvider = providersResponse.providers.find(
+      (provider) => provider.id === selectedProvider
+    );
+    if (!refreshedProvider) {
+      throw new Error("The selected provider is no longer available");
+    }
+    const refreshedNetwork =
+      health.network ?? health.diagnostics?.network ?? walletState.network ?? DEFAULT_NETWORK;
+    return buildQuoteSnapshot({
+      providerId: refreshedProvider.id,
+      priceUsd: refreshedProvider.priceUsd,
+      network: refreshedNetwork,
+      asset: TOKEN_SYMBOL
+    });
+  }
+
   async function runPaidQuery() {
-    setIsLoading(true);
+    if (!selectedProviderDetails) {
+      return;
+    }
+    if (!walletConnected) {
+      setError("Connect wallet before running a paid query");
+      return;
+    }
+    if (paymentMode === "sponsored" && !budgetGateDecision.allowed) {
+      setError(budgetGateDecision.reason ?? "Sponsored budget is not available");
+      return;
+    }
+
     setError(null);
-
+    setIsLoading(true);
     try {
-      if (paymentMode === "sponsored" && !walletState.address) {
-        throw new Error("Connect wallet before running a sponsored query");
+      const reviewedQuote = buildQuoteSnapshot({
+        providerId: selectedProvider,
+        priceUsd: selectedProviderDetails.priceUsd,
+        network: activeNetwork,
+        asset: TOKEN_SYMBOL
+      });
+      const state = await quoteCheckoutRef.current!.start({
+        quote: reviewedQuote,
+        contextKey: checkoutContextKey,
+        refresh: refreshQuoteSnapshot,
+        pay: executePaidQuery
+      });
+      setQuoteCheckout(state);
+      if (state.status === "failed") {
+        setError(normalizePaymentError(state.error));
       }
-
-      const data =
-        paymentMode === "wallet"
-          ? await runWalletPaidQuery({
-              apiBaseUrl: API_BASE_URL,
-              mode,
-              provider: selectedProvider,
-              query: mode === "scrape" ? undefined : queryInput,
-              url: mode === "scrape" ? urlInput : undefined,
-              wallet: walletMachine
-            })
-          : await runSponsoredPaidQuery({
-              apiBaseUrl: API_BASE_URL,
-              mode,
-              provider: selectedProvider,
-              query: mode === "scrape" ? undefined : queryInput,
-              url: mode === "scrape" ? urlInput : undefined,
-              walletAddress: walletState.address!
-            });
-
-      setResult(data);
-      await refreshMetrics();
+      if (state.status === "paid") {
+        await refreshMetrics();
+      }
     } catch (runError) {
-      if (runError instanceof Error) {
-        setError(runError.message);
-        if (runError.message.toLowerCase().includes("reject")) {
-          // Normalize rejection
-          setError("Transaction rejected by user");
-        } else {
-          setError("Query failed");
-        }
+      setError(normalizePaymentError(runError instanceof Error ? runError.message : null));
+    } finally {
+      setIsLoading(false);
+    }
+  }
+
+  async function confirmReviewedQuote() {
+    setError(null);
+    setIsLoading(true);
+    try {
+      const state = await quoteCheckoutRef.current!.confirm();
+      setQuoteCheckout(state);
+      if (state.status === "failed") {
+        setError(normalizePaymentError(state.error));
+      }
+      if (state.status === "paid") {
+        await refreshMetrics();
       }
     } finally {
       setIsLoading(false);
     }
+  }
+
+  function cancelQuoteReview() {
+    const state = quoteCheckoutRef.current!.cancel();
+    setQuoteCheckout(state);
+    setError("Quote review cancelled. No payment was sent.");
+  }
+
+  async function handleReceiptFileChange(event: ChangeEvent<HTMLInputElement>) {
+    const file = event.target.files?.[0];
+    event.target.value = "";
+    if (!file) {
+      return;
+    }
+    setError(null);
+    setIsInspectingReceipt(true);
+    try {
+      // Local inspection only: the file is read in memory, never uploaded and
+      // never persisted, and no paid query is triggered.
+      const inspection = await inspectReceiptFile(file);
+      setReceiptInspection(inspection);
+    } catch {
+      setError("Could not inspect the selected receipt file");
+    } finally {
+      setIsInspectingReceipt(false);
+    }
+  }
+
+  function handlePrintSummary() {
+    if (!printSummary || typeof window === "undefined") {
+      return;
+    }
+    window.print();
   }
 
   return (
@@ -759,8 +910,7 @@ export default function ControlDeckPage() {
             </div>
             <div className="preflight-details">
               <p className="action-label">
-                Network:{" "}
-                <strong>{walletState.network ?? "Test SDF Network ; September 2015"}</strong>
+                Network: <strong>{activeNetwork}</strong>
               </p>
               <p className="action-label">
                 Asset: <strong>{TOKEN_SYMBOL}</strong>
@@ -799,6 +949,17 @@ export default function ControlDeckPage() {
               </p>
             ) : null}
           </div>
+
+          {quoteCheckout.status === "review_required" ? (
+            <QuoteReviewPanel
+              differences={quoteCheckout.differences}
+              reviewed={quoteCheckout.reviewed}
+              refreshed={quoteCheckout.refreshed}
+              onConfirm={confirmReviewedQuote}
+              onCancel={cancelQuoteReview}
+              isBusy={isLoading}
+            />
+          ) : null}
 
           {paymentMode === "sponsored" && walletConnected && sponsorshipEnabled ? (
             <SponsorshipPreviewPanel
@@ -909,6 +1070,15 @@ export default function ControlDeckPage() {
                         </>
                       )}
                     </button>
+                    <button
+                      type="button"
+                      className="ghost-btn receipt-btn"
+                      onClick={handlePrintSummary}
+                      disabled={!printSummary}
+                      title="Print a privacy-safe summary of this query"
+                    >
+                      <Printer size={14} /> Print summary
+                    </button>
                     {receiptFeedback?.kind === "downloaded" ? (
                       <span className="receipt-toast">Receipt downloaded ✓</span>
                     ) : null}
@@ -928,6 +1098,26 @@ export default function ControlDeckPage() {
                 </div>
               </>
             )}
+          </div>
+
+          <div className="receipt-inspector" data-testid="receipt-inspector">
+            <p className="receipt-eyebrow">Inspect a saved receipt</p>
+            <p className="receipt-hint">
+              Load a Query402 receipt JSON file to review it locally. The file is read in memory
+              only — it is never uploaded, persisted, or used to run a paid query.
+            </p>
+            <input
+              type="file"
+              accept=".json,application/json"
+              className="receipt-file-input"
+              data-testid="receipt-file-input"
+              onChange={handleReceiptFileChange}
+              disabled={isInspectingReceipt}
+            />
+            {isInspectingReceipt ? (
+              <p className="receipt-inspection-status">Reading receipt…</p>
+            ) : null}
+            {receiptInspection ? <ReceiptInspectionPanel inspection={receiptInspection} /> : null}
           </div>
         </section>
 
@@ -1183,6 +1373,8 @@ export default function ControlDeckPage() {
           </div>
         </aside>
       </main>
+
+      {printSummary ? <PrintSummary summary={printSummary} /> : null}
     </div>
   );
 }
@@ -1424,6 +1616,160 @@ const evidenceIconMap: Record<string, ReactNode> = {
   warn: <AlertTriangle size={10} />,
   pending: <Clock size={10} />
 };
+
+function formatInspectionTimestamp(value: string): string {
+  const parsed = Date.parse(value);
+  return Number.isFinite(parsed) ? new Date(parsed).toLocaleString() : "unknown";
+}
+
+function formatQuoteBaseUnits(baseUnits: string): string {
+  const padded = baseUnits.padStart(QUOTE_AMOUNT_DECIMALS + 1, "0");
+  const whole = padded.slice(0, padded.length - QUOTE_AMOUNT_DECIMALS);
+  const fraction = padded.slice(padded.length - QUOTE_AMOUNT_DECIMALS);
+  return `${whole}.${fraction}`;
+}
+
+const quoteDifferenceLabels: Record<QuoteDifference["field"], string> = {
+  provider: "Provider",
+  network: "Network",
+  asset: "Asset",
+  amount: "Exact amount"
+};
+
+function QuoteReviewPanel(props: {
+  differences: QuoteDifference[];
+  reviewed: QuoteSnapshot | null;
+  refreshed: QuoteSnapshot | null;
+  onConfirm: () => void;
+  onCancel: () => void;
+  isBusy: boolean;
+}) {
+  const { differences, reviewed, refreshed, onConfirm, onCancel, isBusy } = props;
+
+  return (
+    <div className="quote-review-panel" data-testid="quote-review-panel">
+      <header className="quote-review-head">
+        <AlertTriangle size={14} />
+        <h3>Quote changed — review before paying</h3>
+      </header>
+      <p className="quote-review-copy">
+        The refreshed quote differs from the payment details you reviewed. No payment has been
+        sent. Confirm the new quote to continue, or cancel and adjust the request.
+      </p>
+      <ul className="quote-review-list">
+        {differences.map((difference) => (
+          <li key={difference.field}>
+            <span className="quote-review-field">{quoteDifferenceLabels[difference.field]}</span>
+            <span className="quote-review-value">
+              {difference.field === "amount"
+                ? `${formatQuoteBaseUnits(difference.reviewed)} → ${formatQuoteBaseUnits(difference.refreshed)}`
+                : `${difference.reviewed} → ${difference.refreshed}`}
+            </span>
+          </li>
+        ))}
+      </ul>
+      {reviewed && refreshed ? (
+        <p className="quote-review-summary">
+          Reviewed {reviewed.providerId} on {reviewed.network} for{" "}
+          {formatQuoteBaseUnits(reviewed.amountBaseUnits)} {reviewed.asset}. Refreshed{" "}
+          {refreshed.providerId} on {refreshed.network} for{" "}
+          {formatQuoteBaseUnits(refreshed.amountBaseUnits)} {refreshed.asset}.
+        </p>
+      ) : null}
+      <div className="quote-review-actions">
+        <button type="button" className="run-btn" onClick={onConfirm} disabled={isBusy}>
+          Confirm refreshed quote &amp; pay
+        </button>
+        <button type="button" className="ghost-btn" onClick={onCancel} disabled={isBusy}>
+          Cancel
+        </button>
+      </div>
+      <p className="quote-review-note">
+        Payment is sent only after explicit confirmation. A failed payment is never retried
+        automatically.
+      </p>
+    </div>
+  );
+}
+
+function ReceiptInspectionPanel(props: { inspection: ReceiptInspection }) {
+  const { inspection } = props;
+  const summary = inspection.summary;
+
+  return (
+    <div
+      className={`receipt-inspection-panel receipt-inspection-${inspection.status}`}
+      data-testid="receipt-inspection-panel"
+    >
+      <p className="receipt-inspection-status">{inspection.message}</p>
+
+      {summary ? (
+        <>
+          <dl className="receipt-inspection-grid">
+            <div>
+              <dt>Generated</dt>
+              <dd>{formatInspectionTimestamp(summary.generatedAt)}</dd>
+            </div>
+            <div>
+              <dt>Payment mode</dt>
+              <dd>{receiptBadgeLabel[summary.paymentMode]}</dd>
+            </div>
+            <div>
+              <dt>Evidence status</dt>
+              <dd>{summary.evidenceStatus}</dd>
+            </div>
+            <div>
+              <dt>Schema</dt>
+              <dd>Valid structure</dd>
+            </div>
+            <div>
+              <dt>Settlement</dt>
+              <dd>{summary.settlementConfirmed ? "Confirmed on-chain" : "Not confirmed"}</dd>
+            </div>
+            <div>
+              <dt>Provider</dt>
+              <dd>{summary.providerName}</dd>
+            </div>
+            <div>
+              <dt>Quoted price</dt>
+              <dd>{money(summary.priceUsd)}</dd>
+            </div>
+            <div>
+              <dt>Network</dt>
+              <dd>{summary.network ?? "unknown"}</dd>
+            </div>
+          </dl>
+
+          {summary.explorerReferences.length > 0 ? (
+            <ul className="receipt-inspection-links">
+              {summary.explorerReferences.map((reference) => (
+                <li key={reference.url}>
+                  <a href={reference.url} target="_blank" rel="noreferrer">
+                    {reference.label}
+                  </a>
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <p className="receipt-hint">No supported public explorer reference for this receipt.</p>
+          )}
+        </>
+      ) : null}
+
+      {inspection.warnings.length > 0 ? (
+        <ul className="receipt-inspection-warnings">
+          {inspection.warnings.map((warning) => (
+            <li key={warning}>{warning}</li>
+          ))}
+        </ul>
+      ) : null}
+
+      <p className="receipt-hint">
+        Inspected locally. No network request, payment, or paid query was made.
+      </p>
+    </div>
+  );
+}
 
 function EvidenceRow(props: { item: EvidenceCheckItem }) {
   const { item } = props;

@@ -64,3 +64,54 @@ export interface StorageRepository {
     requestHash: string
   ): Promise<{ hit: true; statusCode: number; body: unknown } | { hit: false; conflict?: boolean }>;
 }
+
+export const MAX_SETTLEMENT_DIGEST_INPUT_BYTES = 256 * 1024;
+
+export interface SettlementDigestAssetNetworkDelta {
+  key: string;
+  asset: string | null;
+  network: string;
+  baselineUsd: number;
+  candidateUsd: number;
+  deltaUsd: number;
+}
+
+export type SettlementDigestCounterName =
+  | "totalPaidRuns"
+  | "totalSettledAmountUsd"
+  | "withPaymentEvidence"
+  | "missingPaymentEvidence";
+
+export interface SettlementDigestCounterDecrease {
+  counter: SettlementDigestCounterName;
+  baseline: number;
+  candidate: number;
+  delta: number;
+}
+
+export interface SettlementDigestEvidenceCoverage {
+  baselineWithEvidence: number;
+  baselineMissingEvidence: number;
+  candidateWithEvidence: number;
+  candidateMissingEvidence: number;
+  withEvidenceDelta: number;
+  missingEvidenceDelta: number;
+}
+
+export interface SettlementDigestComparison {
+  comparable: boolean;
+  incompatibilityReason: string | null;
+  baselineGeneratedAt: string;
+  candidateGeneratedAt: string;
+  timestampsReversed: boolean;
+  baseline: SettlementDigest;
+  candidate: SettlementDigest;
+  totalPaidRunsDelta: number;
+  totalSettledAmountUsdDelta: number;
+  evidenceCoverage: SettlementDigestEvidenceCoverage;
+  assetNetworkDeltas: SettlementDigestAssetNetworkDelta[];
+  newGroups: string[];
+  missingGroups: string[];
+  counterDecreases: SettlementDigestCounterDecrease[];
+  warnings: string[];
+}

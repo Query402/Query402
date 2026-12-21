@@ -2911,3 +2911,240 @@ body {
   color: #f87171;
   filter: drop-shadow(0 0 4px rgba(248, 113, 113, 0.3));
 }
+
+/* --- Receipt inspection, quote review and print summary ------------------- */
+
+.receipt-inspector {
+  margin-top: 1rem;
+  padding: 1rem;
+  border: 1px solid rgba(120, 180, 255, 0.18);
+  border-radius: 14px;
+  background: rgba(10, 16, 24, 0.6);
+}
+
+.receipt-file-input {
+  display: block;
+  width: 100%;
+  margin: 0.6rem 0;
+  padding: 0.5rem;
+  color: #d8e4f3;
+  border: 1px dashed rgba(120, 180, 255, 0.35);
+  border-radius: 10px;
+  background: rgba(6, 10, 16, 0.7);
+  font-size: 0.8rem;
+}
+
+.receipt-inspection-panel {
+  margin-top: 0.75rem;
+  padding: 0.85rem;
+  border-radius: 12px;
+  border: 1px solid rgba(120, 180, 255, 0.18);
+  background: rgba(8, 13, 20, 0.75);
+}
+
+.receipt-inspection-status {
+  margin: 0 0 0.6rem;
+  font-size: 0.82rem;
+  color: #9fd6ff;
+}
+
+.receipt-inspection-outdated .receipt-inspection-status {
+  color: #fbbf24;
+}
+
+.receipt-inspection-malformed .receipt-inspection-status,
+.receipt-inspection-unsupported .receipt-inspection-status,
+.receipt-inspection-oversized .receipt-inspection-status {
+  color: #f87171;
+}
+
+.receipt-inspection-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 0.5rem 0.9rem;
+  margin: 0;
+}
+
+.receipt-inspection-grid dt {
+  margin: 0;
+  font-size: 0.65rem;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: rgba(200, 220, 245, 0.6);
+}
+
+.receipt-inspection-grid dd {
+  margin: 0.15rem 0 0;
+  font-size: 0.82rem;
+  color: #e5eefc;
+}
+
+.receipt-inspection-links,
+.receipt-inspection-warnings {
+  margin: 0.65rem 0 0;
+  padding-left: 1.1rem;
+  font-size: 0.78rem;
+}
+
+.receipt-inspection-warnings {
+  color: #fbbf24;
+}
+
+.receipt-inspection-links a {
+  color: #7cd7ff;
+}
+
+.quote-review-panel {
+  margin-top: 1rem;
+  padding: 1rem;
+  border: 1px solid rgba(251, 191, 36, 0.45);
+  border-radius: 14px;
+  background: rgba(44, 32, 6, 0.55);
+}
+
+.quote-review-head {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  color: #fbbf24;
+}
+
+.quote-review-head h3 {
+  margin: 0;
+  font-size: 0.95rem;
+}
+
+.quote-review-copy,
+.quote-review-summary,
+.quote-review-note {
+  margin: 0.6rem 0 0;
+  font-size: 0.8rem;
+  color: rgba(230, 238, 250, 0.85);
+}
+
+.quote-review-list {
+  margin: 0.65rem 0 0;
+  padding: 0;
+  list-style: none;
+  display: grid;
+  gap: 0.35rem;
+}
+
+.quote-review-list li {
+  display: flex;
+  justify-content: space-between;
+  gap: 1rem;
+  padding: 0.35rem 0.5rem;
+  border-radius: 8px;
+  background: rgba(0, 0, 0, 0.25);
+  font-size: 0.8rem;
+}
+
+.quote-review-field {
+  color: rgba(200, 220, 245, 0.65);
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  font-size: 0.65rem;
+}
+
+.quote-review-value {
+  color: #ffe8a3;
+  font-variant-numeric: tabular-nums;
+}
+
+.quote-review-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.6rem;
+  margin-top: 0.85rem;
+}
+
+.print-summary {
+  display: none;
+}
+
+@media print {
+  body {
+    background: #ffffff;
+    color: #111111;
+  }
+
+  .app-bg-layer {
+    display: none !important;
+  }
+
+  .q402-shell > :not(.print-summary) {
+    display: none !important;
+  }
+
+  .print-summary {
+    display: block !important;
+    color: #111111;
+    background: #ffffff;
+    font-family: Georgia, "Times New Roman", serif;
+    padding: 1.5rem;
+  }
+
+  .print-summary-head h1 {
+    margin: 0.2rem 0;
+    font-size: 1.6rem;
+  }
+
+  .print-summary-brand {
+    margin: 0;
+    font-size: 0.8rem;
+    letter-spacing: 0.2em;
+    text-transform: uppercase;
+    color: #444444;
+  }
+
+  .print-summary-flag {
+    margin: 0.9rem 0 0;
+    padding: 0.5rem 0.7rem;
+    border: 1px solid #999999;
+    font-weight: bold;
+  }
+
+  .print-summary-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0.5rem 1.5rem;
+    margin: 1rem 0;
+  }
+
+  .print-summary-grid dt {
+    margin: 0;
+    font-size: 0.7rem;
+    text-transform: uppercase;
+    letter-spacing: 0.1em;
+    color: #555555;
+  }
+
+  .print-summary-grid dd {
+    margin: 0.1rem 0 0;
+    font-size: 0.9rem;
+  }
+
+  .print-summary-citations h2 {
+    margin: 1rem 0 0.4rem;
+    font-size: 1rem;
+  }
+
+  .print-summary-citations ul {
+    margin: 0;
+    padding-left: 1.2rem;
+  }
+
+  .print-summary-title {
+    margin-top: 1rem;
+    padding-top: 0.75rem;
+    border-top: 1px solid #cccccc;
+    font-weight: bold;
+  }
+
+  .print-summary-foot {
+    margin-top: 1.5rem;
+    font-size: 0.7rem;
+    color: #555555;
+  }
+}
