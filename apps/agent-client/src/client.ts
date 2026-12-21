@@ -18,6 +18,7 @@ import {
 } from "./quote-bind.js";
 
 export { QuoteBindError, buildRequestedQuote, assertChallengeMatchesQuote };
+export * from "./session-ledger.js";
 export type { RequestedQuote };
 
 export class ChallengeMismatchError extends Error {
