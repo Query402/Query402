@@ -89,9 +89,18 @@ export function findLeaks(content, includedLines) {
       leaks.push({ lineNum, pattern: "Raw XDR Envelope Blob", match: match[1] });
     }
 
-    // 7. Raw Transaction Hash
+    // 7. Raw Transaction Hash. Catalog revisions are SHA-256 values, not
+    // payment hashes, so allow the exact value of a revision/ETag field.
+    const catalogHashes = new Set(
+      [
+        ...line.matchAll(/"(?:revision|etag)"\s*:\s*"[^0-9a-fA-F]*([0-9a-fA-F]{64})[^0-9a-fA-F]*"/g)
+      ].map((revisionMatch) => revisionMatch[1])
+    );
     const txHashRegex = /\b([0-9a-fA-F]{64})\b/g;
     while ((match = txHashRegex.exec(line)) !== null) {
+      if (catalogHashes.has(match[1])) {
+        continue;
+      }
       leaks.push({ lineNum, pattern: "Stellar Transaction Hash", match: match[1] });
     }
   }
@@ -281,6 +290,8 @@ async function runSelfTest() {
     "sponsorship-facilitator-api-key: XXXXXXXX",
     "x-payment: redacted",
     "x402-payment: [REDACTED]",
+    '    "revision": "f5454fcdae18209d64641e962dbc855ecd0ec6c70c26889e176533dce74f010b",',
+    '    "etag": "\\"f5454fcdae18209d64641e962dbc855ecd0ec6c70c26889e176533dce74f010b\\"",',
     "We have some normal text here with no leaks."
   ];
 
