@@ -6,6 +6,7 @@ import type {
   UsageEvent
 } from "@query402/shared";
 import { DEFAULT_RECENT_LIMIT, MAX_PAYMENT_ATTEMPTS, MAX_USAGE_EVENTS } from "../constants.js";
+import { buildReconciliationReport } from "../reconcile.js";
 import {
   buildAnalyticsSummary,
   paymentAttemptToRow,
@@ -18,6 +19,8 @@ import type {
   IdempotencyAcquireResult,
   PaginationOptions,
   PaymentUsagePair,
+  ReconciliationOptions,
+  ReconciliationReport,
   StorageRepository
 } from "../types.js";
 import { closeAnalyticsDb, getAnalyticsDb, runInAnalyticsTransaction } from "./store.js";
@@ -32,7 +35,8 @@ INSERT INTO usage_events (
   execution_source, execution_used_fallback, execution_fallback_reason,
   execution_latency_estimate_ms, execution_observed_duration_ms,
   execution_circuit_breaker_state, sponsorship_grant_id, policy_decision,
-  payment_source, sponsor_public_key, price_outlier, price_outlier_reason
+  payment_source, sponsor_public_key, price_outlier, price_outlier_reason,
+  payment_id
 ) VALUES (
   @id, @mode, @endpoint, @provider_id, @query_or_url, @price_usd, @network,
   @payment_status, @payment_kind, @payment_tx_hash, @asset, @pay_to_address, @amount,
@@ -40,7 +44,8 @@ INSERT INTO usage_events (
   @execution_source, @execution_used_fallback, @execution_fallback_reason,
   @execution_latency_estimate_ms, @execution_observed_duration_ms,
   @execution_circuit_breaker_state, @sponsorship_grant_id, @policy_decision,
-  @payment_source, @sponsor_public_key, @price_outlier, @price_outlier_reason
+  @payment_source, @sponsor_public_key, @price_outlier, @price_outlier_reason,
+  @payment_id
 )
 `;
 
@@ -261,6 +266,24 @@ export class SqliteStorageRepository implements StorageRepository {
         .all() as Record<string, unknown>[];
 
       return buildSettlementDigest(paymentRows.map(rowToPaymentAttempt));
+    });
+  }
+
+  async getReconciliationReport(options?: ReconciliationOptions): Promise<ReconciliationReport> {
+    return defer(() => {
+      const database = getAnalyticsDb(this.dbPath);
+      const usageRows = database
+        .prepare(`SELECT * FROM usage_events ORDER BY created_at DESC`)
+        .all() as Record<string, unknown>[];
+      const paymentRows = database
+        .prepare(`SELECT * FROM payment_attempts ORDER BY created_at DESC`)
+        .all() as Record<string, unknown>[];
+
+      return buildReconciliationReport({
+        usageEvents: usageRows.map(rowToUsageEvent),
+        paymentAttempts: paymentRows.map(rowToPaymentAttempt),
+        options
+      });
     });
   }
 

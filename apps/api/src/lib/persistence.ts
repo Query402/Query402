@@ -15,7 +15,9 @@ import type {
 import type {
   PaginationOptions,
   AnalyticsQueryOptions,
-  PaymentUsagePair
+  PaymentUsagePair,
+  ReconciliationOptions,
+  ReconciliationReport
 } from "./storage/types.js";
 import { getStorageRepository } from "./storage/index.js";
 import {
@@ -169,6 +171,12 @@ export async function getAnalyticsSummary(
 
 export async function getSettlementDigest(): Promise<SettlementDigest> {
   return getStorageRepository().getSettlementDigest();
+}
+
+export async function getReconciliationReport(
+  options?: ReconciliationOptions
+): Promise<ReconciliationReport> {
+  return getStorageRepository().getReconciliationReport(options);
 }
 
 export async function persistPaidRequest(input: PersistPaidRequestInput): Promise<void> {
