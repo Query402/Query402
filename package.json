@@ -47,7 +47,10 @@
     "test:repo-malware": "node --test scripts/check-repo-malware.test.mjs",
     "check:runtime-databases": "node scripts/check-runtime-databases.mjs",
     "test:runtime-databases": "node --test scripts/check-runtime-databases.test.mjs",
-    "clean": "node scripts/clean.mjs"
+    "clean": "node scripts/clean.mjs",
+    "inspect:db": "npm run inspect:db --workspace @query402/api --",
+    "verify:backup": "npm run verify:backup --workspace @query402/api --",
+    "report:providers": "npm run report:providers --workspace @query402/api --"
   },
   "devDependencies": {
     "@eslint/js": "^9.27.0",

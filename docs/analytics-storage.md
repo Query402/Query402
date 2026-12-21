@@ -182,3 +182,30 @@ If the analytics DB is missing or corrupt, the API still starts but persistence 
 - Writes are serialized through an async queue so synchronous SQLite I/O does not block the Express event loop.
 - Read paths use `setImmediate` deferral for the same reason.
 - See `apps/api/src/lib/storage/` for the interface, SQLite adapter, and migration module.
+
+### Read-only migration inspection and backup verification
+
+Inspect a database without creating it, running migrations, or printing row contents:
+
+```bash
+npm run inspect:db -- apps/api/data/analytics.db
+npm run inspect:db -- apps/api/data/analytics.db --json
+```
+
+Statuses and stable exit codes: `current` (0), `missing` (2), `fresh`/`pending`
+(3), `unsupported-newer` (4), and `inconsistent`/`unreadable` (5). The report
+lists supported, observed, pending, and unsupported migration versions, missing
+expected tables, and ordered remediation hints.
+
+Verify an explicitly supplied backup copy before restoring it. The input is
+opened read-only and is never migrated:
+
+```bash
+npm run verify:backup -- ~/backups/query402-analytics.db
+npm run verify:backup -- ~/backups/query402-analytics.db --json
+```
+
+Exit codes: readable current-schema backup (0), missing file (2), unsupported
+schema or missing required tables/columns (3), and unreadable/corrupt input (4).
+A successful report includes usage/payment row totals and their observed
+`created_at` time spans, without exposing row contents.
