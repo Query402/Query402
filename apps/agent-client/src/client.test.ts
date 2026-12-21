@@ -250,18 +250,13 @@ describe("fetchWithQuoteBoundPayment redirect refusal", () => {
       const client = new x402Client();
 
       try {
-        await fetchWithQuoteBoundPayment(
-          ENDPOINT,
-          { method: "GET" },
-          exactQuote,
-          {
-            fetch: fetchStub as unknown as typeof fetch,
-            client,
-            createPaymentHeaders: async () => ({
-              "PAYMENT-SIGNATURE": PAYMENT_HEADER_VALUE
-            })
-          }
-        );
+        await fetchWithQuoteBoundPayment(ENDPOINT, { method: "GET" }, exactQuote, {
+          fetch: fetchStub as unknown as typeof fetch,
+          client,
+          createPaymentHeaders: async () => ({
+            "PAYMENT-SIGNATURE": PAYMENT_HEADER_VALUE
+          })
+        });
         expect.unreachable("expected PaidRedirectError");
       } catch (error) {
         expect(error).toBeInstanceOf(PaidRedirectError);
@@ -300,18 +295,13 @@ describe("fetchWithQuoteBoundPayment redirect refusal", () => {
     });
 
     const client = new x402Client();
-    const response = await fetchWithQuoteBoundPayment(
-      ENDPOINT,
-      { method: "GET" },
-      exactQuote,
-      {
-        fetch: fetchStub as unknown as typeof fetch,
-        client,
-        createPaymentHeaders: async () => ({
-          "PAYMENT-SIGNATURE": PAYMENT_HEADER_VALUE
-        })
-      }
-    );
+    const response = await fetchWithQuoteBoundPayment(ENDPOINT, { method: "GET" }, exactQuote, {
+      fetch: fetchStub as unknown as typeof fetch,
+      client,
+      createPaymentHeaders: async () => ({
+        "PAYMENT-SIGNATURE": PAYMENT_HEADER_VALUE
+      })
+    });
 
     expect(response.status).toBe(200);
     expect(fetchStub.mock.calls[1]?.[1]).toMatchObject({ redirect: "manual" });

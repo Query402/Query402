@@ -55,8 +55,11 @@ function isRedirectStatus(status: number): boolean {
  * server's provider/network/asset/amount disagrees with the config; the
  * signer is never constructed on that path.
  */
-export async function fetchValidatedChallenge(endpoint: string): Promise<PaymentRequired> {
-  const probe = await fetch(endpoint, { method: "GET" });
+export async function fetchValidatedChallenge(
+  endpoint: string,
+  fetchImpl: typeof fetch = fetch
+): Promise<PaymentRequired> {
+  const probe = await fetchImpl(endpoint, { method: "GET" });
   if (probe.status !== 402) {
     throw new Error(`Expected a 402 challenge from ${endpoint} but got status ${probe.status}.`);
   }
@@ -192,34 +195,40 @@ export async function fetchWithQuoteBoundPayment(
     client: x402Client;
     createPaymentHeaders?: RunPaidQueryDeps["createPaymentHeaders"];
     nowMs?: number;
+    /** Challenge already fetched and validated by the caller. */
+    paymentRequired?: unknown;
   }
 ): Promise<Response> {
   const fetchFn = options.fetch ?? fetch;
   const httpClient = new x402HTTPClient(options.client);
 
-  const firstResponse = await fetchFn(endpoint, init);
-  if (firstResponse.status !== 402) {
-    return firstResponse;
-  }
-
   let paymentRequired: unknown;
-  try {
-    const getHeader = (name: string) => firstResponse.headers.get(name);
-    let body: unknown;
-    try {
-      const text = await firstResponse.text();
-      if (text) {
-        body = JSON.parse(text);
-      }
-    } catch {
-      // Header-only challenges are valid.
+  if (options.paymentRequired) {
+    paymentRequired = options.paymentRequired;
+  } else {
+    const firstResponse = await fetchFn(endpoint, init);
+    if (firstResponse.status !== 402) {
+      return firstResponse;
     }
-    paymentRequired = httpClient.getPaymentRequiredResponse(getHeader, body);
-  } catch {
-    throw new QuoteBindError(
-      "challenge_empty",
-      "Payment challenge is empty or incomplete; refusing to sign"
-    );
+
+    try {
+      const getHeader = (name: string) => firstResponse.headers.get(name);
+      let body: unknown;
+      try {
+        const text = await firstResponse.text();
+        if (text) {
+          body = JSON.parse(text);
+        }
+      } catch {
+        // Header-only challenges are valid.
+      }
+      paymentRequired = httpClient.getPaymentRequiredResponse(getHeader, body);
+    } catch {
+      throw new QuoteBindError(
+        "challenge_empty",
+        "Payment challenge is empty or incomplete; refusing to sign"
+      );
+    }
   }
 
   const challenge = extractChallengeFromPaymentRequired(paymentRequired);
@@ -327,7 +336,7 @@ export async function runPaidQuery(
           // BEFORE asking for a signature. This fetches and validates the
           // challenge; on mismatch it throws and the signer below is never
           // constructed.
-          await fetchValidatedChallenge(endpoint);
+          const validatedChallenge = await fetchValidatedChallenge(endpoint, fetchFn);
 
           const wallet = deps.createWallet
             ? deps.createWallet(secretKey ?? "test-secret", network)
@@ -351,7 +360,8 @@ export async function runPaidQuery(
               fetch: fetchFn,
               client,
               createPaymentHeaders: deps.createPaymentHeaders,
-              nowMs: deps.nowMs
+              nowMs: deps.nowMs,
+              paymentRequired: validatedChallenge
             }
           );
         })();
