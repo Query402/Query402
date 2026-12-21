@@ -393,6 +393,49 @@ export interface DetailedAnalyticsResponse {
   aggregation: PrivacySafeAnalyticsAggregation;
   records: DetailedAnalyticsRecord[];
   pagination: CursorPaginationMeta;
+  /** Present on the protected endpoint; see PaymentFailureBreakdown. */
+  paymentFailures?: PaymentFailureBreakdown;
+}
+
+/** `legacy` covers attempts saved before `paymentSource` existed or with a value this build does not know. */
+export type PaymentFailureSource = PaymentSource | "legacy";
+
+/** A known paid-route error code, or `unknown` for a missing or unrecognised one. */
+export type PaymentFailureErrorKey = PaidRouteErrorCode | "unknown";
+
+export interface PaymentFailureGroup {
+  provider: string;
+  source: PaymentFailureSource;
+  /** Sample size: every attempt in the window for this provider and source. */
+  attempts: number;
+  failures: number;
+  /** failures / attempts, or null when there were no attempts. */
+  failureRate: number | null;
+  /** True when `attempts` is below `lowSampleThreshold`; the rate is weak evidence. */
+  lowSample: boolean;
+  /** Failures by code. Always has every known code and `unknown`, so a missing code reads as 0. */
+  errorCodes: Record<PaymentFailureErrorKey, number>;
+}
+
+export interface PaymentFailureSection {
+  attempts: number;
+  failures: number;
+  failureRate: number | null;
+  groups: PaymentFailureGroup[];
+}
+
+/** Payment failures over a bounded window, by provider, payment source and error code. */
+export interface PaymentFailureBreakdown {
+  window: { since: string; until: string };
+  /** Most attempts read for the window. */
+  sampleLimit: number;
+  /** True when the window held at least `sampleLimit` attempts, so older ones were not counted. */
+  truncated: boolean;
+  lowSampleThreshold: number;
+  /** Real payment traffic. */
+  live: PaymentFailureSection;
+  /** Demo traffic, kept out of `live` rates. */
+  demo: PaymentFailureSection;
 }
 
 /**

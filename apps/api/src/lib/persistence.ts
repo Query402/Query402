@@ -7,6 +7,7 @@ import type {
   UsageEvent,
   PrivacySafeAnalyticsResponse,
   DetailedAnalyticsResponse,
+  PaymentFailureBreakdown,
   QueryMode,
   PaymentSource,
   ProviderExecutionMetadata,
@@ -23,6 +24,11 @@ import {
   getDetailedAnalytics,
   getAnalyticsConfig
 } from "./analytics-service.js";
+import {
+  FAILURE_SAMPLE_LIMIT,
+  buildPaymentFailureBreakdown,
+  failureWindow
+} from "./payment-failure-breakdown.js";
 import { getProviderById } from "./pricing.js";
 import { config, requirePayToAddress } from "./config.js";
 import {
@@ -225,6 +231,22 @@ export async function updateUsageEventsByPaymentId(
   if ("updateUsageByPaymentId" in repo && typeof repo.updateUsageByPaymentId === "function") {
     await repo.updateUsageByPaymentId(paymentId, evidenceUpdates);
   }
+}
+
+/**
+ * Payment failures over the last `windowHours`, by provider, payment source and error code.
+ * Read from the storage repository, so it works on both the memory and the SQLite backend.
+ */
+export async function getPaymentFailureBreakdownData(
+  windowHours: number,
+  now: Date = new Date()
+): Promise<PaymentFailureBreakdown> {
+  const window = failureWindow(windowHours, now);
+  const attempts = await getStorageRepository().getPaymentAttemptsInRange({
+    ...window,
+    limit: FAILURE_SAMPLE_LIMIT
+  });
+  return buildPaymentFailureBreakdown(attempts, window);
 }
 
 function readDb(): { usage: UsageEvent[]; payments: PaymentAttempt[] } {
