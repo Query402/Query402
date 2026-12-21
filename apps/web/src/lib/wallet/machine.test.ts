@@ -19,6 +19,8 @@ class FakeFreighterAdapter implements WalletAdapter {
   mockRejectSign = false;
   signTransactionCalls = 0;
   signAuthEntryCalls = 0;
+  checkStateCalls = 0;
+  checkStateOverride?: () => Promise<WalletState>;
   /** When set, sign methods throw with this message (may include payload). */
   signErrorWithPayload: string | null = null;
 
@@ -43,6 +45,10 @@ class FakeFreighterAdapter implements WalletAdapter {
   }
 
   async checkState(targetNetworkPassphrase?: string): Promise<WalletState> {
+    this.checkStateCalls += 1;
+    if (this.checkStateOverride) {
+      return this.checkStateOverride();
+    }
     if (
       targetNetworkPassphrase &&
       this.mockState.network &&
@@ -59,7 +65,7 @@ class FakeFreighterAdapter implements WalletAdapter {
     return this.mockState;
   }
 
-  async signTransaction(xdr: string, opts?: { networkPassphrase?: string }) {
+  async signTransaction(xdr: string, _opts?: { networkPassphrase?: string }) {
     this.signTransactionCalls += 1;
     if (this.signErrorWithPayload) {
       throw new Error(this.signErrorWithPayload);
@@ -68,7 +74,7 @@ class FakeFreighterAdapter implements WalletAdapter {
     return { signedTxXdr: "signed_" + xdr, signerAddress: "GABC123" };
   }
 
-  async signAuthEntry(xdr: string, opts?: { networkPassphrase?: string }) {
+  async signAuthEntry(xdr: string, _opts?: { networkPassphrase?: string }) {
     this.signAuthEntryCalls += 1;
     if (this.signErrorWithPayload) {
       throw new Error(this.signErrorWithPayload);
@@ -79,7 +85,7 @@ class FakeFreighterAdapter implements WalletAdapter {
 
   watchChanges(
     callback: (state: WalletState) => void,
-    targetNetworkPassphrase?: string
+    _targetNetworkPassphrase?: string
   ): () => void {
     this.watcherCb = callback;
     return () => {
@@ -179,8 +185,7 @@ describe("WalletSessionMachine", () => {
     await machine.connect();
 
     const promise = machine.signTransaction("tx_xdr");
-    await Promise.resolve();
-    await Promise.resolve();
+    await new Promise<void>((resolve) => setImmediate(resolve));
     assert.strictEqual(machine.getState().status, "signing");
     release();
     await promise;
@@ -218,12 +223,23 @@ describe("WalletSessionMachine", () => {
     // User clicked pay; wallet network flips before Freighter opens.
     adapter.silentNetworkChange("PUBLIC", "TESTNET");
 
-    await assert.rejects(
-      () => machine.signAuthEntry("auth_entry_xdr"),
-      /Wrong network/i
-    );
+    await assert.rejects(() => machine.signAuthEntry("auth_entry_xdr"), /Wrong network/i);
     assert.strictEqual(adapter.signAuthEntryCalls, 0);
     assert.strictEqual(machine.getState().status, "wrong-network");
+  });
+
+  test("account change during the pre-sign refresh does not invoke signing", async () => {
+    const machine = new WalletSessionMachine("TESTNET");
+    const adapter = new FakeFreighterAdapter();
+    machine.setAdapter(adapter);
+    await machine.connect();
+
+    adapter.mockState = { status: "connected", address: "GNEWACCOUNT", network: "TESTNET" };
+    await assert.rejects(() => machine.signTransaction("tx_xdr"), /account changed/i);
+
+    assert.strictEqual(machine.getState().address, "GNEWACCOUNT");
+    assert.strictEqual(adapter.signTransactionCalls, 0);
+    assert.strictEqual(adapter.signAuthEntryCalls, 0);
   });
 
   test("does not put the signed payload in the error", async () => {
@@ -235,11 +251,14 @@ describe("WalletSessionMachine", () => {
     const payload = "AAAAAGPAYLOAD_MUST_NOT_LEAK";
     adapter.signErrorWithPayload = `Freighter failed for ${payload}`;
 
-    await assert.rejects(() => machine.signTransaction(payload), (err: Error) => {
-      assert.ok(!err.message.includes(payload), "error must not contain payload");
-      assert.ok(err.message.includes("[redacted]"));
-      return true;
-    });
+    await assert.rejects(
+      () => machine.signTransaction(payload),
+      (err: Error) => {
+        assert.ok(!err.message.includes(payload), "error must not contain payload");
+        assert.ok(err.message.includes("[redacted]"));
+        return true;
+      }
+    );
     assert.ok(!String(machine.getState().error ?? "").includes(payload));
   });
 
@@ -253,7 +272,7 @@ describe("WalletSessionMachine", () => {
     try {
       await machine.signTransaction("tx_xdr");
       assert.fail("Should throw");
-    } catch (e) {
+    } catch {
       assert.strictEqual(machine.getState().status, "rejected");
     }
   });
@@ -271,6 +290,92 @@ describe("WalletSessionMachine", () => {
 
     adapter.simulateNetworkChange("TESTNET", "TESTNET");
     assert.strictEqual(machine.getState().status, "connected");
+  });
+
+  test("reconciles on tab return, coalesces checks, and ignores a late refresh after disconnect", async () => {
+    let visibilityState = "hidden";
+    const visibilityListeners = new Set<() => void>();
+    const previousDocument = Object.getOwnPropertyDescriptor(globalThis, "document");
+    Object.defineProperty(globalThis, "document", {
+      configurable: true,
+      value: {
+        get visibilityState() {
+          return visibilityState;
+        },
+        addEventListener(_type: string, listener: () => void) {
+          visibilityListeners.add(listener);
+        },
+        removeEventListener(_type: string, listener: () => void) {
+          visibilityListeners.delete(listener);
+        }
+      }
+    });
+
+    try {
+      const machine = new WalletSessionMachine("TESTNET");
+      const adapter = new FakeFreighterAdapter();
+      machine.setAdapter(adapter);
+      await machine.connect();
+
+      let resolveRefresh!: (state: WalletState) => void;
+      adapter.checkStateOverride = () =>
+        new Promise((resolve) => {
+          resolveRefresh = resolve;
+        });
+
+      visibilityState = "visible";
+      for (const listener of visibilityListeners) {
+        listener();
+      }
+      assert.strictEqual(machine.getState().status, "reconnecting");
+      const callsDuringRefresh = adapter.checkStateCalls;
+      for (const listener of visibilityListeners) {
+        listener();
+      }
+      assert.strictEqual(adapter.checkStateCalls, callsDuringRefresh);
+
+      resolveRefresh({ status: "connected", address: "GNEWACCOUNT", network: "TESTNET" });
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      assert.strictEqual(machine.getState().address, "GNEWACCOUNT");
+      assert.strictEqual(machine.getState().status, "connected");
+
+      adapter.checkStateOverride = undefined;
+      adapter.silentNetworkChange("PUBLIC", "TESTNET");
+      for (const listener of visibilityListeners) {
+        listener();
+      }
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      assert.strictEqual(machine.getState().status, "wrong-network");
+      assert.strictEqual(machine.getState().network, "PUBLIC");
+
+      adapter.checkStateOverride = () =>
+        new Promise((resolve) => {
+          resolveRefresh = resolve;
+        });
+      for (const listener of visibilityListeners) {
+        listener();
+      }
+      assert.strictEqual(machine.getState().status, "reconnecting");
+
+      const staleResponse = { status: "connected", address: "GSTALE", network: "TESTNET" };
+      await machine.disconnect();
+      resolveRefresh(staleResponse);
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      assert.strictEqual(machine.getState().status, "disconnected");
+      assert.strictEqual(machine.getState().address, undefined);
+      adapter.checkStateOverride = undefined;
+      await assert.rejects(() => machine.signTransaction("tx_xdr"), /Wallet not connected/i);
+      assert.strictEqual(adapter.signTransactionCalls, 0);
+    } finally {
+      if (previousDocument) {
+        Object.defineProperty(globalThis, "document", previousDocument);
+      } else {
+        Object.defineProperty(globalThis, "document", {
+          configurable: true,
+          value: undefined
+        });
+      }
+    }
   });
 
   test("refuses sign when opts network differs from API config", async () => {

@@ -43,6 +43,25 @@ describe("InMemoryStorageRepository", () => {
     expect(await repository.getUsageEvents()).toHaveLength(1);
   });
 
+  it("orders cursor pages by timestamp and unique id", async () => {
+    const createdAt = "2026-06-21T10:00:00.000Z";
+    for (const id of ["use_cursor_a", "use_cursor_b", "use_cursor_c"]) {
+      await repository.saveUsageEvent(buildTestUsageEvent({ id, createdAt }));
+    }
+
+    const firstPage = await repository.getUsageEvents({ limit: 2 });
+    expect(firstPage.map((event) => event.id)).toEqual(["use_cursor_c", "use_cursor_b"]);
+
+    await repository.saveUsageEvent(
+      buildTestUsageEvent({ id: "use_cursor_z", createdAt: "2026-06-21T11:00:00.000Z" })
+    );
+    const nextPage = await repository.getUsageEvents({
+      limit: 2,
+      cursor: { createdAt: firstPage[1]!.createdAt, id: firstPage[1]!.id }
+    });
+    expect(nextPage.map((event) => event.id)).toEqual(["use_cursor_a"]);
+  });
+
   it("handles concurrent writes without losing records", async () => {
     const writes = Array.from({ length: 40 }, (_, index) =>
       repository.persistPaymentAndUsage({

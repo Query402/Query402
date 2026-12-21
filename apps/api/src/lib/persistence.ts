@@ -15,7 +15,8 @@ import type {
 import type {
   PaginationOptions,
   AnalyticsQueryOptions,
-  PaymentUsagePair
+  PaymentUsagePair,
+  UsagePaginationOptions
 } from "./storage/types.js";
 import { getStorageRepository } from "./storage/index.js";
 import {
@@ -153,7 +154,7 @@ export async function persistPaymentAndUsage(pair: PaymentUsagePair): Promise<vo
   });
 }
 
-export async function getUsageEvents(options?: PaginationOptions): Promise<UsageEvent[]> {
+export async function getUsageEvents(options?: UsagePaginationOptions): Promise<UsageEvent[]> {
   return getStorageRepository().getUsageEvents(options);
 }
 

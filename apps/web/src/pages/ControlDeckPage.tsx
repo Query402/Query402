@@ -138,10 +138,32 @@ export default function ControlDeckPage() {
     machine.setAdapter(new FreighterAdapter());
     return machine;
   }, []);
+  const lastWalletIdentity = useRef<string | null>(null);
 
   useEffect(() => {
     return walletMachine.subscribe(setWalletState);
   }, [walletMachine]);
+
+  useEffect(() => {
+    if (walletState.status === "connecting" || walletState.status === "signing") {
+      return;
+    }
+
+    const identity =
+      walletState.status === "connected"
+        ? `${walletState.address ?? ""}:${walletState.network ?? ""}`
+        : null;
+    if (
+      walletState.status === "reconnecting" ||
+      (lastWalletIdentity.current !== null && identity !== lastWalletIdentity.current)
+    ) {
+      setResult(null);
+      setPreview(null);
+      setPreviewError(null);
+    }
+    lastWalletIdentity.current = identity;
+  }, [walletState.status, walletState.address, walletState.network]);
+
   const [queryInput, setQueryInput] = useState("latest stellar x402 updates");
   const [urlInput, setUrlInput] = useState("https://developers.stellar.org");
   const [providers, setProviders] = useState<ProviderDefinition[]>([]);
@@ -164,7 +186,9 @@ export default function ControlDeckPage() {
   const [isPreviewLoading, setIsPreviewLoading] = useState(false);
   const [demoMode, setDemoMode] = useState(false);
   const budgetGateRef = useRef(new BudgetGate());
-  const [budgetGateDecision, setBudgetGateDecision] = useState(() => budgetGateRef.current.decision);
+  const [budgetGateDecision, setBudgetGateDecision] = useState(
+    () => budgetGateRef.current.decision
+  );
 
   const modeProviders = useMemo(
     () => providers.filter((provider) => provider.category === mode && provider.enabled),
@@ -431,9 +455,10 @@ export default function ControlDeckPage() {
           return;
         }
         setPreview(null);
-        const reason = err instanceof Error && err.name !== "AbortError"
-          ? err.message
-          : "Grant preview unavailable";
+        const reason =
+          err instanceof Error && err.name !== "AbortError"
+            ? err.message
+            : "Grant preview unavailable";
         setPreviewError(reason);
         budgetGateRef.current.applyError(requestId, reason);
         setBudgetGateDecision(budgetGateRef.current.decision);
@@ -526,15 +551,23 @@ export default function ControlDeckPage() {
                 type="button"
                 className="wallet-btn"
                 onClick={connectWallet}
-                disabled={walletConnected || walletState.status === "connecting"}
+                disabled={
+                  walletConnected ||
+                  walletState.status === "connecting" ||
+                  walletState.status === "reconnecting"
+                }
               >
-                {walletState.status === "connecting" ? "Connecting..." : "Connect Wallet"}
+                {walletState.status === "connecting"
+                  ? "Connecting..."
+                  : walletState.status === "reconnecting"
+                    ? "Reconnecting..."
+                    : "Connect Wallet"}
               </button>
               <button
                 type="button"
                 className="wallet-btn ghost"
                 onClick={disconnectWallet}
-                disabled={!walletConnected}
+                disabled={walletState.status === "disconnected"}
               >
                 Disconnect
               </button>
@@ -793,7 +826,9 @@ export default function ControlDeckPage() {
               {isLoading || walletState.status === "signing" ? "Executing..." : "Run paid query"}
               <TerminalSquare size={16} />
             </button>
-            {paymentMode === "sponsored" && !budgetGateDecision.allowed && budgetGateDecision.reason ? (
+            {paymentMode === "sponsored" &&
+            !budgetGateDecision.allowed &&
+            budgetGateDecision.reason ? (
               <p className="error-box" data-testid="budget-gate-reason">
                 {budgetGateDecision.reason}
               </p>
