@@ -15,6 +15,7 @@ import type {
 import type {
   PaginationOptions,
   AnalyticsQueryOptions,
+  DailySettledSpendQueryOptions,
   PaymentUsagePair
 } from "./storage/types.js";
 import { getStorageRepository } from "./storage/index.js";
@@ -171,6 +172,10 @@ export async function getSettlementDigest(): Promise<SettlementDigest> {
   return getStorageRepository().getSettlementDigest();
 }
 
+export async function getDailySettledSpend(options?: DailySettledSpendQueryOptions) {
+  return getStorageRepository().getDailySettledSpend(options);
+}
+
 export async function persistPaidRequest(input: PersistPaidRequestInput): Promise<void> {
   const payment = buildPaymentAttempt(input);
   const usage = buildUsageEvent(
@@ -227,32 +232,27 @@ export async function updateUsageEventsByPaymentId(
   }
 }
 
-function readDb(): { usage: UsageEvent[]; payments: PaymentAttempt[] } {
-  return {
-    usage: [],
-    payments: []
-  };
-}
-
 /**
  * Get public analytics - privacy-safe, paginated, no sensitive data
  */
-export function getPublicAnalyticsData(
+export async function getPublicAnalyticsData(
   cursor?: string,
   limit?: number
-): PrivacySafeAnalyticsResponse {
-  const db = readDb();
-  return getPublicAnalytics(db.usage, db.payments, { cursor, limit });
+): Promise<PrivacySafeAnalyticsResponse> {
+  const repo = getStorageRepository();
+  const [usage, payments] = await Promise.all([repo.getUsageEvents(), repo.getPaymentAttempts()]);
+  return getPublicAnalytics(usage, payments, { cursor, limit });
 }
 
 /**
  * Get detailed analytics - for authorized endpoints only
  * Still redacts sensitive fields but includes more data
  */
-export function getDetailedAnalyticsData(
+export async function getDetailedAnalyticsData(
   cursor?: string,
   limit?: number
-): DetailedAnalyticsResponse {
-  const db = readDb();
-  return getDetailedAnalytics(db.usage, db.payments, { cursor, limit });
+): Promise<DetailedAnalyticsResponse> {
+  const repo = getStorageRepository();
+  const [usage, payments] = await Promise.all([repo.getUsageEvents(), repo.getPaymentAttempts()]);
+  return getDetailedAnalytics(usage, payments, { cursor, limit });
 }

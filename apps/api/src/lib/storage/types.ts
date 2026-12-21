@@ -1,9 +1,11 @@
 import type {
   AnalyticsSummary,
+  DailySettledSpendByNetwork,
   PaymentAttempt,
   UsageEvent,
   SettlementDigest
 } from "@query402/shared";
+import type { DailySettledSpendOptions } from "../analytics-daily-spend.js";
 
 export interface PaginationOptions {
   limit?: number;
@@ -14,6 +16,8 @@ export interface AnalyticsQueryOptions {
   recentUsageLimit?: number;
   recentPaymentLimit?: number;
 }
+
+export type DailySettledSpendQueryOptions = DailySettledSpendOptions;
 
 export interface PaymentUsagePair {
   payment: PaymentAttempt;
@@ -44,6 +48,7 @@ export interface StorageRepository {
   getUsageEvents(options?: PaginationOptions): Promise<UsageEvent[]>;
   getPaymentAttempts(options?: PaginationOptions): Promise<PaymentAttempt[]>;
   getAnalyticsSummary(options?: AnalyticsQueryOptions): Promise<AnalyticsSummary>;
+  getDailySettledSpend(options?: DailySettledSpendQueryOptions): Promise<DailySettledSpendByNetwork>;
   getSettlementDigest(): Promise<SettlementDigest>;
 
   acquireIdempotencyLock(

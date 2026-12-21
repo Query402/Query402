@@ -59,8 +59,11 @@ ANALYTICS_DB_PATH=data/analytics.db
 If you have an old `db.json` from before issue #5:
 
 ```bash
-# Preview counts
+# Preview counts (checks an existing target read-only; never creates the target)
 npm run migrate:analytics -- --dry-run
+
+# Machine-readable preview totals
+npm run migrate:analytics -- --dry-run --json
 
 # Migrate (target DB must be empty)
 npm run migrate:analytics
@@ -78,6 +81,8 @@ npm run migrate:analytics -- --archive
 ```
 
 The tool auto-discovers common legacy paths, including the old cwd bug path `apps/api/apps/api/data/db.json`.
+
+`--dry-run` previews the import without changing the source or target files. It validates each row with the same rules as the importer, checks duplicate ids and transaction hashes in the source, and checks them against a read-only snapshot of the target when the target exists. Skipped rows use stable reason codes: `invalid_usage_record`, `invalid_payment_record`, `duplicate_source_usage_id`, `duplicate_source_payment_id`, `existing_target_usage_id`, `existing_target_payment_id`, `duplicate_source_transaction_hash` and `existing_target_transaction_hash`. Each table reports bounded examples (max 25), and `--json` prints the same machine-readable totals used by the text output.
 
 ---
 

@@ -387,10 +387,74 @@ export interface DetailedAnalyticsRecord {
 }
 
 /**
+ * Settled spend for one network on one UTC day. Monetary totals are exact
+ * integer micro-USD (1 USD = 1,000,000 micro-USD) so fractional prices never
+ * drift through floating point addition.
+ */
+export interface DailySettledSpendNetwork {
+  network: string;
+  settledCount: number;
+  amountMicroUsd: string;
+  amountUsd: number;
+}
+
+/**
+ * One bounded UTC calendar day bucket. Days without activity are still present
+ * when the requested window covers them: `networks` is empty and every total
+ * is zero.
+ */
+export interface DailySettledSpendDay {
+  day: string;
+  networks: DailySettledSpendNetwork[];
+  settledCount: number;
+  amountMicroUsd: string;
+  amountUsd: number;
+  /** Verified-but-unsettled, failed and demo attempts, kept out of spend. */
+  nonSettledCounts: {
+    verified: number;
+    failed: number;
+    demoPaid: number;
+  };
+}
+
+/**
+ * Daily settled spend grouped by network.
+ *
+ * Duplicate transaction references: among settled attempts, attempts that
+ * share a non-empty `transactionHash` are counted once (first attempt wins,
+ * ordered by `createdAt` ascending then `id` ascending). The duplicate attempts
+ * are reported in `duplicateTransactionReferences` and never added to spend.
+ * Attempts without a transaction reference are each counted as settled.
+ */
+export interface DailySettledSpendByNetwork {
+  /** Inclusive UTC day window covered by `days`. */
+  window: {
+    from: string;
+    to: string;
+    dayCount: number;
+  };
+  /** UTC days in ascending order, including empty days inside the window. */
+  days: DailySettledSpendDay[];
+  totals: {
+    settledCount: number;
+    amountMicroUsd: string;
+    amountUsd: number;
+    verifiedCount: number;
+    failedCount: number;
+    demoPaidCount: number;
+  };
+  duplicateTransactionReferences: {
+    duplicateSettledCount: number;
+    policy: "first-wins-by-transaction-hash";
+  };
+}
+
+/**
  * Detailed analytics response for private/authorized endpoints
  */
 export interface DetailedAnalyticsResponse {
   aggregation: PrivacySafeAnalyticsAggregation;
+  dailySettledSpendByNetwork: DailySettledSpendByNetwork;
   records: DetailedAnalyticsRecord[];
   pagination: CursorPaginationMeta;
 }

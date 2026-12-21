@@ -5,7 +5,6 @@ import { handlePaidX402Route } from "../lib/idempotency/x402.js";
 import { config } from "../lib/config.js";
 import { savePaymentAttempt, saveUsageEvent, getDetailedAnalyticsData } from "../lib/persistence.js";
 import { getPaymentEvidence } from "../lib/payment-evidence.js";
-import { handlePaidX402Route } from "../lib/idempotency/x402.js";
 
 export const protectedRouter = Router();
 
@@ -101,7 +100,7 @@ protectedRouter.get("/x402/scrape", async (req, res, next) => {
  * Includes transaction hashes and payer key hashes (but never full addresses)
  * GET /x402/analytics/detailed?cursor=<cursor>&limit=<limit>
  */
-protectedRouter.get("/x402/analytics/detailed", (_req, res, next) => {
+protectedRouter.get("/x402/analytics/detailed", async (_req, res, next) => {
   try {
     const cursor = typeof _req.query.cursor === "string" ? _req.query.cursor : undefined;
     const limit = typeof _req.query.limit === "string" ? parseInt(_req.query.limit, 10) : undefined;
@@ -114,7 +113,7 @@ protectedRouter.get("/x402/analytics/detailed", (_req, res, next) => {
       });
     }
 
-    const analytics = getDetailedAnalyticsData(cursor, limit);
+    const analytics = await getDetailedAnalyticsData(cursor, limit);
     res.json(analytics);
   } catch (error: any) {
     res.status(400).json({

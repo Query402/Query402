@@ -170,6 +170,7 @@ Requires x402 payment protocol (similar to other /x402/* endpoints).
 ```typescript
 interface DetailedAnalyticsResponse {
   aggregation: PrivacySafeAnalyticsAggregation; // Same as public
+  dailySettledSpendByNetwork: DailySettledSpendByNetwork;
   records: Array<{
     id: string;
     mode: "search" | "news" | "scrape";
@@ -183,9 +184,19 @@ interface DetailedAnalyticsResponse {
     latencyMs: number;
     traceId: string;
   }>;
-  pagination: CursorPaginationMeta;
+    pagination: CursorPaginationMeta;
 }
 ```
+
+### Daily settled spend by network
+
+`dailySettledSpendByNetwork` groups **settled** payment attempts into bounded UTC day buckets (`YYYY-MM-DD`) and then by network. Amounts use exact integer micro-USD (`amountMicroUsd`, 1 USD = 1,000,000 micro-USD), so fractional prices do not drift. Empty days inside the returned window are always present with `networks: []` and zero totals; when there is no data and no explicit range, `days` is empty and `window.dayCount` is `0`.
+
+Verified-but-unsettled, failed and demo attempts are reported in `nonSettledCounts` and `totals.verifiedCount` / `failedCount` / `demoPaidCount` and never add to settled spend. Among settled attempts, duplicate non-empty `transactionHash` references are counted once (first by `createdAt`, then `id`); the dropped attempts appear in `duplicateTransactionReferences.duplicateSettledCount`.
+
+The same aggregate is available from both storage backends through `StorageRepository.getDailySettledSpend({ from?, to?, maxDays? })`. Windows are capped at `maxDays` (default 366) and keep the most recent days.
+
+
 
 **Note:** Full payer addresses and raw payment payloads are never exposed, even in this endpoint.
 

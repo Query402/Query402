@@ -17,6 +17,7 @@ import {
   hashPayerKey,
   isWithinRetention
 } from "./analytics-privacy.js";
+import { buildDailySettledSpendByNetwork } from "./analytics-daily-spend.js";
 
 interface AnalyticsServiceConfig {
   retentionDays: number;
@@ -311,6 +312,7 @@ export function getDetailedAnalytics(
 
   return {
     aggregation,
+    dailySettledSpendByNetwork: buildDailySettledSpendByNetwork(payments),
     records: detailedRecords,
     pagination: {
       limit,
