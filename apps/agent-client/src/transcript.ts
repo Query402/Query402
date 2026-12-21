@@ -28,9 +28,22 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import * as http from "node:http";
 import { fileURLToPath } from "node:url";
-import { query402ReceiptSchema, type Query402Receipt } from "@query402/shared";
 import { runPaidQuery } from "./client.js";
 import { config } from "./config.js";
+import {
+  RECEIPT_SCHEMA_VERSION,
+  TranscriptValidationError,
+  formatReceiptTranscriptLine,
+  validateReceiptForTranscript
+} from "./receipt-validation.js";
+
+export {
+  TranscriptValidationError,
+  formatReceiptTranscriptLine,
+  paymentReferenceOf,
+  validateReceiptForTranscript
+} from "./receipt-validation.js";
+export type { TranscriptRejectReason } from "./receipt-validation.js";
 
 // ---------------------------------------------------------------------------
 // Output directory: repo-root/transcript/
@@ -40,160 +53,6 @@ const __dirname = path.dirname(__filename);
 // src/ → agent-client/ → apps/ → repo-root/ → transcript/
 const OUT_DIR = path.resolve(__dirname, "../../../transcript");
 const DEFAULT_AGENT_RECEIPT_TRANSCRIPT = path.join(OUT_DIR, "agent-receipts.jsonl");
-
-const RECEIPT_SCHEMA_VERSION = "query402.receipt.v1";
-
-/** Keys that must never appear in a written transcript line. */
-const RAW_PAYMENT_HEADER_KEYS = new Set([
-  "x-payment",
-  "x402-payment",
-  "payment-response",
-  "paymentresponse",
-  "payment_response",
-  "paymentheader",
-  "payment_header",
-  "rawpaymentheader",
-  "raw_payment_header"
-]);
-
-export type TranscriptRejectReason =
-  | "unknown_version"
-  | "missing_payment_reference"
-  | "mismatched_provider"
-  | "invalid_schema";
-
-export class TranscriptValidationError extends Error {
-  readonly reason: TranscriptRejectReason;
-
-  constructor(reason: TranscriptRejectReason, message: string) {
-    super(message);
-    this.name = "TranscriptValidationError";
-    this.reason = reason;
-  }
-}
-
-/**
- * Payment reference used in the agent transcript: a settled transaction hash
- * when present, otherwise the query trace id. Never the raw payment header.
- */
-export function paymentReferenceOf(receipt: Query402Receipt): string | null {
-  const tx = receipt.payment.transactionHash;
-  if (typeof tx === "string" && tx.trim().length > 0) {
-    return tx.trim();
-  }
-  if (typeof receipt.traceId === "string" && receipt.traceId.trim().length > 0) {
-    return receipt.traceId.trim();
-  }
-  return null;
-}
-
-function schemaVersionOf(value: unknown): unknown {
-  if (value !== null && typeof value === "object" && "schema" in value) {
-    return (value as { schema: unknown }).schema;
-  }
-  return undefined;
-}
-
-/**
- * Validate a receipt against the shared schema plus agent-transcript rules:
- * known schema version, a payment reference, and an expected provider id.
- */
-export function validateReceiptForTranscript(
-  receipt: unknown,
-  expectedProvider: string
-): Query402Receipt {
-  const version = schemaVersionOf(receipt);
-  if (version !== undefined && version !== RECEIPT_SCHEMA_VERSION) {
-    throw new TranscriptValidationError(
-      "unknown_version",
-      `Unknown receipt schema version: ${String(version)}`
-    );
-  }
-
-  const parsed = query402ReceiptSchema.safeParse(receipt);
-  if (!parsed.success) {
-    if (version === undefined || version !== RECEIPT_SCHEMA_VERSION) {
-      throw new TranscriptValidationError(
-        "unknown_version",
-        `Receipt schema must be ${RECEIPT_SCHEMA_VERSION}`
-      );
-    }
-    throw new TranscriptValidationError(
-      "invalid_schema",
-      `Receipt failed shared schema validation: ${parsed.error.message}`
-    );
-  }
-
-  const paymentReference = paymentReferenceOf(parsed.data);
-  if (!paymentReference) {
-    throw new TranscriptValidationError(
-      "missing_payment_reference",
-      "Receipt is missing a payment reference (transaction hash or trace id)"
-    );
-  }
-
-  if (parsed.data.providerId !== expectedProvider) {
-    throw new TranscriptValidationError(
-      "mismatched_provider",
-      `Receipt provider "${parsed.data.providerId}" does not match expected "${expectedProvider}"`
-    );
-  }
-
-  return parsed.data;
-}
-
-/** Public-safe one-line JSON payload — shared receipt fields only. */
-export function formatReceiptTranscriptLine(receipt: Query402Receipt): string {
-  const line = {
-    schema: receipt.schema,
-    generatedAt: receipt.generatedAt,
-    mode: receipt.mode,
-    providerId: receipt.providerId,
-    providerName: receipt.providerName,
-    quotedPriceUsd: receipt.quotedPriceUsd,
-    traceId: receipt.traceId,
-    resultTimestamp: receipt.resultTimestamp,
-    paymentReference: paymentReferenceOf(receipt),
-    payment: {
-      mode: receipt.payment.mode,
-      status: receipt.payment.status,
-      evidenceKind: receipt.payment.evidenceKind,
-      transactionHash: receipt.payment.transactionHash,
-      network: receipt.payment.network
-    }
-  };
-  const serialized = JSON.stringify(line);
-  assertNoRawPaymentHeader(serialized);
-  return serialized;
-}
-
-function assertNoRawPaymentHeader(serialized: string): void {
-  const parsed = JSON.parse(serialized) as unknown;
-  walkForRawPaymentHeaders(parsed);
-}
-
-function walkForRawPaymentHeaders(value: unknown): void {
-  if (Array.isArray(value)) {
-    for (const item of value) walkForRawPaymentHeaders(item);
-    return;
-  }
-  if (value === null || typeof value !== "object") {
-    return;
-  }
-  for (const [key, child] of Object.entries(value as Record<string, unknown>)) {
-    const normalized = key.toLowerCase().replace(/[-\s]/g, "");
-    if (
-      RAW_PAYMENT_HEADER_KEYS.has(key.toLowerCase()) ||
-      RAW_PAYMENT_HEADER_KEYS.has(normalized)
-    ) {
-      throw new TranscriptValidationError(
-        "invalid_schema",
-        `Refusing to write raw payment header field "${key}" into the transcript`
-      );
-    }
-    walkForRawPaymentHeaders(child);
-  }
-}
 
 /**
  * Append one validated receipt line to a transcript file.
@@ -235,8 +94,7 @@ function hasFlag(flag: string, args: string[]): boolean {
 export function runAppendReceiptCli(argv: string[]): void {
   const receiptPath = readArg("--append-receipt", argv);
   const expectedProvider = readArg("--provider", argv);
-  const transcriptPath =
-    readArg("--transcript", argv) ?? DEFAULT_AGENT_RECEIPT_TRANSCRIPT;
+  const transcriptPath = readArg("--transcript", argv) ?? DEFAULT_AGENT_RECEIPT_TRANSCRIPT;
 
   if (!receiptPath) {
     console.error("Missing --append-receipt <path-to-receipt.json>");
@@ -393,10 +251,7 @@ function buildReceiptFromPaidQuery(
   const status = evidence?.status;
   const kind = evidence?.kind;
   const normalizedStatus =
-    status === "verified" ||
-    status === "settled" ||
-    status === "failed" ||
-    status === "demo-paid"
+    status === "verified" || status === "settled" || status === "failed" || status === "demo-paid"
       ? status
       : response.isDemoMode
         ? "demo-paid"

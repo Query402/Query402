@@ -31,9 +31,11 @@ import type {
 import { API_BASE_URL, fetchHealth, fetchJson, money } from "../lib/api.js";
 import {
   BudgetGate,
+  evaluateSponsorshipEligibility,
   fetchSponsorshipEnabled,
   fetchSponsorshipPreview,
-  runSponsoredPaidQuery
+  runSponsoredPaidQuery,
+  type SponsorshipEligibility
 } from "../lib/sponsorship.js";
 import { runWalletPaidQuery } from "../lib/x402.js";
 import {
@@ -46,6 +48,14 @@ import {
 import { WalletSessionMachine, FreighterAdapter, type WalletState } from "../lib/wallet/index.js";
 import PaymentEvidenceBanner from "../components/PaymentEvidenceBanner.js";
 import { formatFreshTimestamp, isFreshTimestamp } from "../lib/freshness.js";
+import {
+  QueryComparisonStore,
+  fallbackBadgeFor,
+  type ComparisonSelection,
+  type ComparisonSlot,
+  type ComparisonSnapshot,
+  type QueryComparison
+} from "../lib/comparison.js";
 
 const modeLabels: Record<QueryMode, string> = {
   search: "Search",
@@ -147,6 +157,16 @@ export default function ControlDeckPage() {
   const [providers, setProviders] = useState<ProviderDefinition[]>([]);
   const [selectedProvider, setSelectedProvider] = useState<string>(modeDefaultProvider.search);
   const [result, setResult] = useState<PaidQueryResponse | null>(null);
+  const comparisonStoreRef = useRef(new QueryComparisonStore());
+  const [comparisonView, setComparisonView] = useState<{
+    results: ComparisonSnapshot[];
+    selection: ComparisonSelection;
+    comparison: QueryComparison | null;
+  }>(() => ({
+    results: comparisonStoreRef.current.results,
+    selection: comparisonStoreRef.current.selected,
+    comparison: comparisonStoreRef.current.comparison
+  }));
   const [analytics, setAnalytics] = useState<AnalyticsResponse | null>(null);
   const [privacySafeAnalytics, setPrivacySafeAnalytics] =
     useState<PrivacySafeAnalyticsResponse | null>(null);
@@ -164,7 +184,9 @@ export default function ControlDeckPage() {
   const [isPreviewLoading, setIsPreviewLoading] = useState(false);
   const [demoMode, setDemoMode] = useState(false);
   const budgetGateRef = useRef(new BudgetGate());
-  const [budgetGateDecision, setBudgetGateDecision] = useState(() => budgetGateRef.current.decision);
+  const [budgetGateDecision, setBudgetGateDecision] = useState(
+    () => budgetGateRef.current.decision
+  );
 
   const modeProviders = useMemo(
     () => providers.filter((provider) => provider.category === mode && provider.enabled),
@@ -178,6 +200,11 @@ export default function ControlDeckPage() {
 
   const activeInput = mode === "scrape" ? urlInput : queryInput;
   const walletConnected = walletState.status === "connected";
+  const walletSessionKey = walletConnected ? (walletState.address ?? "connected") : "disconnected";
+  const sponsorshipEligibility = useMemo(
+    () => evaluateSponsorshipEligibility(preview, previewError),
+    [preview, previewError]
+  );
   const estimatedTokenAmount =
     selectedProviderDetails?.priceUsd.toFixed(TOKEN_DECIMALS) ?? "0.0000000";
   const estimatedTokenBaseUnits = selectedProviderDetails
@@ -249,6 +276,25 @@ export default function ControlDeckPage() {
       return address;
     }
     return `${address.slice(0, 6)}...${address.slice(-6)}`;
+  }
+
+  function refreshComparisonView() {
+    const store = comparisonStoreRef.current;
+    setComparisonView({
+      results: store.results,
+      selection: store.selected,
+      comparison: store.comparison
+    });
+  }
+
+  function selectComparisonSlot(slot: ComparisonSlot, id: string) {
+    comparisonStoreRef.current.select(slot, id);
+    refreshComparisonView();
+  }
+
+  function clearComparisonSelection() {
+    comparisonStoreRef.current.clearComparison();
+    refreshComparisonView();
   }
 
   async function connectWallet() {
@@ -393,6 +439,17 @@ export default function ControlDeckPage() {
     }
   }, [sponsorshipEnabled, paymentMode]);
 
+  // Session changes discard retained comparison data without any paid call.
+  useEffect(() => {
+    comparisonStoreRef.current.resetSession();
+    const store = comparisonStoreRef.current;
+    setComparisonView({
+      results: store.results,
+      selection: store.selected,
+      comparison: store.comparison
+    });
+  }, [walletSessionKey]);
+
   // Preview the sponsorship grant status whenever the sponsored path is active
   // and the relevant inputs change. Aborts in-flight requests so rapid toggling
   // of mode/provider does not surface stale state. The BudgetGate additionally
@@ -408,9 +465,12 @@ export default function ControlDeckPage() {
     }
 
     const controller = new AbortController();
-    const requestId = budgetGateRef.current.beginRequest();
-    setIsPreviewLoading(true);
+    // Reset outdated preview data immediately when mode or provider changes.
+    setPreview(null);
     setPreviewError(null);
+    const requestId = budgetGateRef.current.beginRequest();
+    setBudgetGateDecision(budgetGateRef.current.decision);
+    setIsPreviewLoading(true);
 
     fetchSponsorshipPreview({
       apiBaseUrl: API_BASE_URL,
@@ -431,9 +491,10 @@ export default function ControlDeckPage() {
           return;
         }
         setPreview(null);
-        const reason = err instanceof Error && err.name !== "AbortError"
-          ? err.message
-          : "Grant preview unavailable";
+        const reason =
+          err instanceof Error && err.name !== "AbortError"
+            ? err.message
+            : "Grant preview unavailable";
         setPreviewError(reason);
         budgetGateRef.current.applyError(requestId, reason);
         setBudgetGateDecision(budgetGateRef.current.decision);
@@ -462,6 +523,9 @@ export default function ControlDeckPage() {
       if (paymentMode === "sponsored" && !walletState.address) {
         throw new Error("Connect wallet before running a sponsored query");
       }
+      if (paymentMode === "sponsored" && !budgetGateDecision.allowed) {
+        throw new Error(budgetGateDecision.reason ?? "Sponsored preview is not eligible");
+      }
 
       const data =
         paymentMode === "wallet"
@@ -483,6 +547,8 @@ export default function ControlDeckPage() {
             });
 
       setResult(data);
+      comparisonStoreRef.current.retain(data);
+      refreshComparisonView();
       await refreshMetrics();
     } catch (runError) {
       if (runError instanceof Error) {
@@ -793,7 +859,9 @@ export default function ControlDeckPage() {
               {isLoading || walletState.status === "signing" ? "Executing..." : "Run paid query"}
               <TerminalSquare size={16} />
             </button>
-            {paymentMode === "sponsored" && !budgetGateDecision.allowed && budgetGateDecision.reason ? (
+            {paymentMode === "sponsored" &&
+            !budgetGateDecision.allowed &&
+            budgetGateDecision.reason ? (
               <p className="error-box" data-testid="budget-gate-reason">
                 {budgetGateDecision.reason}
               </p>
@@ -805,6 +873,7 @@ export default function ControlDeckPage() {
               preview={preview}
               loading={isPreviewLoading}
               error={previewError}
+              eligibility={sponsorshipEligibility}
               providerName={selectedProviderDetails?.name ?? selectedProvider}
               walletAddress={walletState.address}
             />
@@ -929,6 +998,14 @@ export default function ControlDeckPage() {
               </>
             )}
           </div>
+
+          <ResultComparisonPanel
+            results={comparisonView.results}
+            selection={comparisonView.selection}
+            comparison={comparisonView.comparison}
+            onSelect={selectComparisonSlot}
+            onClear={clearComparisonSelection}
+          />
         </section>
 
         <aside className="bay bay--right lift-in delay-3">
@@ -1220,18 +1297,218 @@ function shortAddressInline(address: string) {
   return `${address.slice(0, 6)}...${address.slice(-6)}`;
 }
 
+function formatSignedNumber(value: number, suffix: string) {
+  if (value === 0) {
+    return `0${suffix}`;
+  }
+  return `${value > 0 ? "+" : ""}${value}${suffix}`;
+}
+
+function formatSignedUsd(value: number) {
+  if (value === 0) {
+    return "$0.000";
+  }
+  return `${value > 0 ? "+" : "-"}$${Math.abs(value).toFixed(3)}`;
+}
+
+function ResultComparisonPanel(props: {
+  results: ComparisonSnapshot[];
+  selection: ComparisonSelection;
+  comparison: QueryComparison | null;
+  onSelect: (slot: ComparisonSlot, id: string) => void;
+  onClear: () => void;
+}) {
+  const { results, selection, comparison, onSelect, onClear } = props;
+  const hasSelection = Boolean(selection.aId || selection.bId);
+
+  return (
+    <div className="comparison-panel">
+      <div className="bay-head bay-head--compact">
+        <h2>Compare completed queries</h2>
+        <button type="button" className="ghost-btn" onClick={onClear} disabled={!hasSelection}>
+          Clear comparison
+        </button>
+      </div>
+
+      {results.length === 0 ? (
+        <p className="empty-note">
+          Run a query to keep its result in memory for side-by-side review. No extra paid call is
+          made.
+        </p>
+      ) : (
+        <>
+          <div className="comparison-picker">
+            {results.map((snapshot, index) => {
+              const badge = fallbackBadgeFor(snapshot);
+              const slotA = selection.aId === snapshot.id;
+              const slotB = selection.bId === snapshot.id;
+              return (
+                <div key={snapshot.id} className="comparison-picker-row">
+                  <div>
+                    <p className="action-label">
+                      Result {index + 1}: {snapshot.providerName} · {snapshot.mode} ·{" "}
+                      {snapshot.traceId || "no trace"}
+                    </p>
+                    <p className="action-value">
+                      {snapshot.latencyMs !== null ? `${snapshot.latencyMs}ms` : "latency n/a"} ·{" "}
+                      {snapshot.priceUsd !== null ? money(snapshot.priceUsd) : "price n/a"}
+                    </p>
+                    <span className={`source-badge ${badge.state}`}>{badge.label}</span>
+                  </div>
+                  <div className="comparison-slot-buttons">
+                    <button
+                      type="button"
+                      className={slotA ? "mode-btn active" : "mode-btn"}
+                      onClick={() => onSelect("a", snapshot.id)}
+                    >
+                      Set A
+                    </button>
+                    <button
+                      type="button"
+                      className={slotB ? "mode-btn active" : "mode-btn"}
+                      onClick={() => onSelect("b", snapshot.id)}
+                    >
+                      Set B
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+
+          {comparison ? (
+            <div className="comparison-result">
+              <div className="comparison-metrics">
+                <span>Shared sources: {comparison.sharedSources.length}</span>
+                <span>Only A: {comparison.uniqueToA.length}</span>
+                <span>Only B: {comparison.uniqueToB.length}</span>
+                <span>
+                  Latency Δ (B−A):{" "}
+                  {comparison.latencyDeltaMs !== null
+                    ? formatSignedNumber(comparison.latencyDeltaMs, "ms")
+                    : "n/a"}
+                </span>
+                <span>
+                  Price Δ (B−A):{" "}
+                  {comparison.priceDeltaUsd !== null
+                    ? formatSignedUsd(comparison.priceDeltaUsd)
+                    : "n/a"}
+                </span>
+              </div>
+              <div className="comparison-badges">
+                <span>
+                  A:{" "}
+                  <span className={`source-badge ${comparison.fallbackA.state}`}>
+                    {comparison.fallbackA.label}
+                  </span>
+                </span>
+                <span>
+                  B:{" "}
+                  <span className={`source-badge ${comparison.fallbackB.state}`}>
+                    {comparison.fallbackB.label}
+                  </span>
+                </span>
+              </div>
+
+              <p className="action-label">Shared sources and rank changes</p>
+              {comparison.sharedSources.length === 0 ? (
+                <p className="empty-note">No shared sources between the two results.</p>
+              ) : (
+                <ul className="comparison-list">
+                  {comparison.sharedSources.map((source) => (
+                    <li key={source.url}>
+                      <span>{source.titleA}</span>{" "}
+                      <a href={source.url} target="_blank" rel="noreferrer">
+                        {source.url}
+                      </a>{" "}
+                      <span>
+                        #{source.rankA} → #{source.rankB} (
+                        {source.direction === "up"
+                          ? "↑ up"
+                          : source.direction === "down"
+                            ? "↓ down"
+                            : "= same"}
+                        )
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              )}
+
+              <p className="action-label">Only in A</p>
+              {comparison.uniqueToA.length === 0 ? (
+                <p className="empty-note">None</p>
+              ) : (
+                <ul className="comparison-list">
+                  {comparison.uniqueToA.map((source) => (
+                    <li key={source.url}>
+                      <a href={source.url} target="_blank" rel="noreferrer">
+                        {source.title}
+                      </a>{" "}
+                      <span>#{source.rank}</span>
+                    </li>
+                  ))}
+                </ul>
+              )}
+
+              <p className="action-label">Only in B</p>
+              {comparison.uniqueToB.length === 0 ? (
+                <p className="empty-note">None</p>
+              ) : (
+                <ul className="comparison-list">
+                  {comparison.uniqueToB.map((source) => (
+                    <li key={source.url}>
+                      <a href={source.url} target="_blank" rel="noreferrer">
+                        {source.title}
+                      </a>{" "}
+                      <span>#{source.rank}</span>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          ) : (
+            <p className="empty-note">
+              Select one result for slot A and a second result for slot B to compare source
+              coverage.
+            </p>
+          )}
+        </>
+      )}
+    </div>
+  );
+}
+
+function eligibilityChipIcon(state: SponsorshipEligibility["state"]) {
+  switch (state) {
+    case "eligible":
+      return <CheckCircle2 size={12} />;
+    case "restricted":
+      return <AlertTriangle size={12} />;
+    case "insufficient_budget":
+      return <AlertCircle size={12} />;
+    default:
+      return <XCircle size={12} />;
+  }
+}
+
 function SponsorshipPreviewPanel(props: {
   preview: SponsorshipPreview | null;
   loading: boolean;
   error: string | null;
+  eligibility: SponsorshipEligibility;
   providerName: string;
   walletAddress: string | undefined;
 }) {
-  const { preview, loading, error, providerName, walletAddress } = props;
+  const { preview, loading, eligibility, providerName, walletAddress } = props;
 
   if (loading && !preview) {
     return (
-      <div className="grant-preview-card" data-loading="true">
+      <div
+        className={`grant-preview-card state-${eligibility.state}`}
+        data-loading="true"
+        data-eligibility={eligibility.state}
+      >
         <header className="grant-preview-head">
           <ShieldCheck size={14} />
           <h3>Sponsored grant status</h3>
@@ -1246,32 +1523,25 @@ function SponsorshipPreviewPanel(props: {
     );
   }
 
-  if (error) {
+  if (!preview) {
     return (
-      <div className="grant-preview-card denied" data-loading="false">
+      <div
+        className={`grant-preview-card state-${eligibility.state}`}
+        data-loading="false"
+        data-eligibility={eligibility.state}
+      >
         <header className="grant-preview-head">
           <ShieldCheck size={14} />
           <h3>Sponsored grant status</h3>
-          <span className="grant-preview-chip denied">
-            <XCircle size={12} /> unavailable
+          <span className={`grant-preview-chip state-${eligibility.state}`}>
+            {eligibilityChipIcon(eligibility.state)} {eligibility.label}
           </span>
         </header>
-        <p className="grant-preview-summary denied">
-          Could not fetch grant status: {error}. Try reconnecting wallet or refresh the page.
-        </p>
+        <p className="grant-preview-summary">{eligibility.summary}</p>
+        <p className="grant-preview-actionable">{eligibility.nextAction}</p>
       </div>
     );
   }
-
-  if (!preview) {
-    return null;
-  }
-
-  const allowed = preview.available;
-  const allowLabel = allowed ? "Policy will allow" : "Policy will deny";
-  const allowSubtitle = allowed
-    ? "A fresh grant will be issued on execute and consumed within the budget cap."
-    : previewReasonCopy(preview.decision, preview.reason);
 
   const walletDisplay = walletAddress ? shortAddressInline(walletAddress) : "No wallet";
   const expiryCopy = preview.grant.expiresInSeconds
@@ -1279,28 +1549,37 @@ function SponsorshipPreviewPanel(props: {
     : "expired";
   const restrictionMode = preview.grant.restrictions.mode;
   const restrictionProvider = preview.grant.restrictions.providerId;
+  const remaining = eligibility.remainingAllowanceUsd ?? 0;
+  const eligible = eligibility.state === "eligible";
 
   return (
-    <div className={allowed ? "grant-preview-card allowed" : "grant-preview-card denied"}>
+    <div
+      className={`grant-preview-card state-${eligibility.state}`}
+      data-loading={loading ? "true" : "false"}
+      data-eligibility={eligibility.state}
+    >
       <header className="grant-preview-head">
         <ShieldCheck size={14} />
         <h3>Sponsored grant status</h3>
-        <span className={allowed ? "grant-preview-chip allowed" : "grant-preview-chip denied"}>
-          {allowed ? (
-            <>
-              <CheckCircle2 size={12} /> {allowLabel}
-            </>
-          ) : (
-            <>
-              <XCircle size={12} /> {allowLabel}
-            </>
-          )}
+        <span className={`grant-preview-chip state-${eligibility.state}`}>
+          {eligibilityChipIcon(eligibility.state)} {eligibility.label}
         </span>
       </header>
 
-      <p className="grant-preview-summary">{allowSubtitle}</p>
+      <p className="grant-preview-summary">{eligibility.summary}</p>
 
       <div className="grant-preview-grid">
+        <GrantRow label="Mode" value={eligibility.mode ?? preview.mode} tone="neutral" />
+        <GrantRow
+          label="Provider"
+          value={eligibility.providerName ?? providerName}
+          tone={eligibility.state === "restricted" ? "deny" : "neutral"}
+        />
+        <GrantRow
+          label="Remaining allowance"
+          value={money(remaining)}
+          tone={eligible ? "ok" : eligibility.state === "insufficient_budget" ? "deny" : "warn"}
+        />
         <GrantRow label="Wallet" value={walletDisplay} tone="neutral" />
         <GrantRow
           label="Grant API"
@@ -1329,7 +1608,6 @@ function SponsorshipPreviewPanel(props: {
                 : "neutral"
           }
         />
-        <GrantRow label="Provider" value={providerName} tone={allowed ? "neutral" : "warn"} />
         <GrantRow
           label="Restriction"
           value={
@@ -1355,13 +1633,9 @@ function SponsorshipPreviewPanel(props: {
         />
       </div>
 
-      {!allowed ? (
-        <p className="grant-preview-actionable">{denyActionableCopy(preview.decision)}</p>
-      ) : (
-        <p className="grant-preview-actionable ok">
-          Ready to execute. Funds will be reserved against the wallet budget before the paid run.
-        </p>
-      )}
+      <p className={eligible ? "grant-preview-actionable ok" : "grant-preview-actionable"}>
+        {eligibility.nextAction}
+      </p>
     </div>
   );
 }
@@ -1391,32 +1665,6 @@ function formatDuration(totalSeconds: number) {
   const hours = Math.floor(minutes / 60);
   const rem = minutes % 60;
   return rem > 0 ? `${hours}h ${rem}m` : `${hours}h`;
-}
-
-function previewReasonCopy(decision: string, reason: string | undefined) {
-  if (reason) {
-    return `Policy will deny with ${decision} (${reason}). Adjust the request or grant, then retry.`;
-  }
-  return `Policy will deny with ${decision}. Adjust the request or grant, then retry.`;
-}
-
-function denyActionableCopy(decision: string) {
-  switch (decision) {
-    case "denied_sponsorship_disabled":
-      return "Sponsorship is currently disabled on the API. Contact the operator or switch to wallet payment.";
-    case "denied_storage_unavailable":
-      return "Sponsorship storage is not reachable right now. Retry shortly or fall back to wallet payment.";
-    case "denied_wrong_provider":
-      return "This provider is not available for sponsored runs. Pick another provider for this mode or switch to wallet payment.";
-    case "denied_price_exceeded":
-      return "The selected provider costs more than the grant cap. Pick a cheaper provider or wait for a fresh grant with a higher cap.";
-    case "denied_expired":
-      return "A grant signal was already issued but is expired. Re-run to mint a new one.";
-    case "denied_budget_exceeded":
-      return "The daily sponsored budget is exhausted. Try again tomorrow, switch wallets, or fall back to wallet payment.";
-    default:
-      return "Policy will deny this request. See the reason above and adjust inputs.";
-  }
 }
 
 const evidenceIconMap: Record<string, ReactNode> = {

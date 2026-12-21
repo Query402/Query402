@@ -25,6 +25,8 @@
     "cli": "npm run cli --workspace @query402/agent-client --",
     "demo:agent": "npm run demo --workspace @query402/agent-client",
     "validate:real": "npm run validate:real --workspace @query402/agent-client",
+    "validate:receipts": "npm run validate:receipts --workspace @query402/agent-client --",
+    "check:provider-fallback": "npm run --silent check:fallback --workspace @query402/api",
     "preview:web": "npm run preview --workspace @query402/web",
     "build": "npm run build --workspaces",
     "typecheck": "npm run typecheck --workspaces",
