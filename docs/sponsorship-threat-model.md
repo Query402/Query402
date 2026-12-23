@@ -241,3 +241,46 @@ Covers valid path, all rejection codes, budget aggregation, idempotency single-s
 - [SEP-53](https://github.com/stellar/stellar-protocol/blob/master/ecosystem/sep-0053.md) — message signing (Freighter `signMessage`)
 - [Issue #9](https://github.com/emrekayat/Query402/issues/9) — secure sponsored payment mode
 - Handoff implementation guide: `docs/ISSUE-9-AGENT-HANDOFF.md` (local, gitignored)
+
+## Reservation Reconciliation
+
+Each successful `checkAndReserveBudget` now also writes a row to
+`sponsorship_reservations` (`reserved`), with `expires_at` set to the
+reservation time plus `SPONSORSHIP_GRANT_TTL_SECONDS`. The sponsored run marks
+its own reservation `confirmed` on success or `released` on failure.
+
+If the process stops between the debit and settlement, the reservation stays
+`reserved` and keeps counting against the wallet and global daily budgets. The
+reconciliation command frees those abandoned reservations once they expire:
+
+```bash
+# Dry run (default): report what would be freed, write nothing
+npm run sponsorship:reconcile --workspace @query402/api
+
+# Apply: mark expired reservations and credit their budgets
+npm run sponsorship:reconcile --workspace @query402/api -- --apply
+
+# Machine-readable report, optional reference time
+npm run sponsorship:reconcile --workspace @query402/api -- --json --now 2026-12-23T00:00:00Z
+```
+
+Rules:
+
+- A reservation is abandoned only when its status is `reserved` and
+  `expires_at <= now`. Confirmed charges and unexpired reservations are kept.
+- Budgets are credited in the daily window the reservation was charged to.
+- Each candidate is re-checked inside the same immediate transaction that
+  credits the budget, so a settlement that confirms first is preserved. If a
+  settlement confirms after its reservation was expired, the charge is
+  re-applied. A later failure release of an expired reservation does not
+  credit the budget twice.
+- Re-running the command is a no-op because freed reservations move to
+  `expired`.
+- Failure behavior: an unknown option or invalid `--now` exits with code 2;
+  a storage error exits with code 1 and leaves the database unchanged.
+
+The global budget row is stored with `wallet = NULL`. Because SQLite treats
+NULLs as distinct in a primary key, the previous `ON CONFLICT` upsert inserted
+a new global row for every reservation, and global reads saw only the first
+one. Global increments now update the existing row, and global reads sum all
+global rows for the window.

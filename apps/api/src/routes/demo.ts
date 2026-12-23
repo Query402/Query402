@@ -180,13 +180,13 @@ paidRouter.post("/api/paid/run", async (req, res, next) => {
         url: parsed.data.url
       });
     } catch (error) {
-      releaseBudget(grant.wallet, quotedPriceUsd);
+      releaseBudget(grant.wallet, quotedPriceUsd, { nonce: grant.nonce });
       abortIdempotency(req);
       throw error;
     }
 
     if (!output.ok) {
-      releaseBudget(grant.wallet, quotedPriceUsd);
+      releaseBudget(grant.wallet, quotedPriceUsd, { nonce: grant.nonce });
       abortIdempotency(req);
       const payload = output.payload as { result?: QueryResult } | undefined;
       return res.status(502).json({
@@ -199,7 +199,7 @@ paidRouter.post("/api/paid/run", async (req, res, next) => {
       });
     }
 
-    commitBudget();
+    commitBudget({ nonce: grant.nonce });
 
     const payload = output.payload as {
       result?: QueryResult;

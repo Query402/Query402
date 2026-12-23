@@ -21,10 +21,7 @@ export class SponsorshipPreviewMismatchError extends Error {
     public readonly expectedAmountUsd: number,
     public readonly actualAmountUsd: number
   ) {
-    super(
-
-      `preview amount ${expectedAmountUsd} does not match budget amount ${actualAmountUsd}`
-    );
+    super(`preview amount ${expectedAmountUsd} does not match budget amount ${actualAmountUsd}`);
   }
 }
 
@@ -50,6 +47,17 @@ export function readSpentUsd(
     )
     .get(scope, wallet, windowStart) as { spent_usd: number } | undefined;
 
+  if (wallet === null) {
+    const total = database
+      .prepare(
+        `SELECT COALESCE(SUM(spent_usd), 0) AS spent_usd
+         FROM sponsorship_budgets
+         WHERE scope = ? AND wallet IS NULL AND window_start = ?`
+      )
+      .get(scope, windowStart) as { spent_usd: number };
+    return total.spent_usd;
+  }
+
   return row?.spent_usd ?? 0;
 }
 
@@ -60,6 +68,29 @@ function incrementBudget(
   windowStart: string,
   amountUsd: number
 ): void {
+  if (wallet === null) {
+    // SQLite treats NULLs as distinct inside a PRIMARY KEY, so the
+    // ON CONFLICT upsert below never matches the global row and would insert
+    // a new row per reservation. Update the existing global row explicitly.
+    const updated = database
+      .prepare(
+        `UPDATE sponsorship_budgets
+         SET spent_usd = spent_usd + ?
+         WHERE scope = ? AND wallet IS NULL AND window_start = ?`
+      )
+      .run(amountUsd, scope, windowStart);
+
+    if (updated.changes === 0) {
+      database
+        .prepare(
+          `INSERT INTO sponsorship_budgets (scope, wallet, spent_usd, window_start)
+           VALUES (?, NULL, ?, ?)`
+        )
+        .run(scope, amountUsd, windowStart);
+    }
+    return;
+  }
+
   database
     .prepare(
       `INSERT INTO sponsorship_budgets (scope, wallet, spent_usd, window_start)
@@ -77,6 +108,23 @@ function decrementBudget(
   windowStart: string,
   amountUsd: number
 ): void {
+  if (wallet === null) {
+    // Only adjust the first global row so duplicate rows left by older
+    // versions are not each credited the full amount.
+    database
+      .prepare(
+        `UPDATE sponsorship_budgets
+         SET spent_usd = MAX(0, spent_usd - ?)
+         WHERE rowid = (
+           SELECT rowid FROM sponsorship_budgets
+           WHERE scope = ? AND wallet IS NULL AND window_start = ?
+           ORDER BY rowid ASC LIMIT 1
+         )`
+      )
+      .run(amountUsd, scope, windowStart);
+    return;
+  }
+
   database
     .prepare(
       `UPDATE sponsorship_budgets
@@ -160,17 +208,159 @@ export function checkAndReserveBudget(input: {
 
     incrementBudget(database, "wallet", input.wallet, windowStart, input.amountUsd);
     incrementBudget(database, "global", null, windowStart, input.amountUsd);
+
+    // Track the reservation so abandoned (never settled, never released)
+    // reservations can be reconciled later. See reconcile.ts.
+    const reservedAtMs = Date.now();
+    database
+      .prepare(
+        `INSERT INTO sponsorship_reservations
+           (nonce, grant_id, wallet, amount_usd, window_start, status, reserved_at, expires_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, 'reserved', ?, ?, ?)`
+      )
+      .run(
+        input.nonce,
+        input.grantId,
+        input.wallet,
+        input.amountUsd,
+        windowStart,
+        new Date(reservedAtMs).toISOString(),
+        new Date(reservedAtMs + config.SPONSORSHIP_GRANT_TTL_SECONDS * 1000).toISOString(),
+        new Date(reservedAtMs).toISOString()
+      );
   });
 }
 
-/** Reservation is finalized inside checkAndReserveBudget. */
-export function commitBudget(): void {}
+export interface ReservationRef {
+  nonce?: string;
+  grantId?: string;
+}
 
-export function releaseBudget(wallet: string, amountUsd: number): void {
+interface ReservationRow {
+  nonce: string;
+  grant_id: string;
+  wallet: string;
+  amount_usd: number;
+  window_start: string;
+  status: "reserved" | "confirmed" | "released" | "expired";
+}
+
+function findReservation(
+  database: Database.Database,
+  ref: ReservationRef | undefined,
+  wallet?: string,
+  amountUsd?: number
+): ReservationRow | undefined {
+  if (ref?.nonce) {
+    return database
+      .prepare(`SELECT * FROM sponsorship_reservations WHERE nonce = ?`)
+      .get(ref.nonce) as ReservationRow | undefined;
+  }
+
+  if (ref?.grantId) {
+    return database
+      .prepare(
+        `SELECT * FROM sponsorship_reservations WHERE grant_id = ? ORDER BY reserved_at DESC LIMIT 1`
+      )
+      .get(ref.grantId) as ReservationRow | undefined;
+  }
+
+  if (wallet !== undefined && amountUsd !== undefined) {
+    // Legacy callers only know the wallet and amount: settle the oldest open
+    // reservation that matches.
+    return database
+      .prepare(
+        `SELECT * FROM sponsorship_reservations
+         WHERE wallet = ? AND status = 'reserved'
+           AND ABS(amount_usd - ?) < 0.0000005
+         ORDER BY reserved_at ASC LIMIT 1`
+      )
+      .get(wallet, amountUsd) as ReservationRow | undefined;
+  }
+
+  return undefined;
+}
+
+function setReservationStatus(
+  database: Database.Database,
+  nonce: string,
+  status: ReservationRow["status"]
+): void {
+  database
+    .prepare(`UPDATE sponsorship_reservations SET status = ?, updated_at = ? WHERE nonce = ?`)
+    .run(status, new Date().toISOString(), nonce);
+}
+
+/**
+ * Marks a reservation as confirmed (settled). Accepts the grant id or nonce so
+ * the exact reservation is finalized; with no reference the most recent open
+ * reservation is confirmed, preserving the original no-argument call.
+ *
+ * If reconciliation already expired the reservation (the run outlived the
+ * grant TTL), the charge is re-applied because the settlement did succeed.
+ */
+export function commitBudget(ref?: ReservationRef | string): void {
+  const reference: ReservationRef | undefined = typeof ref === "string" ? { grantId: ref } : ref;
+
   runInTransaction((database) => {
-    const windowStart = getDailyWindowStart();
-    decrementBudget(database, "wallet", wallet, windowStart, amountUsd);
-    decrementBudget(database, "global", null, windowStart, amountUsd);
+    let row: ReservationRow | undefined;
+    if (reference) {
+      row = findReservation(database, reference);
+    } else {
+      row = database
+        .prepare(
+          `SELECT * FROM sponsorship_reservations WHERE status = 'reserved'
+           ORDER BY reserved_at DESC LIMIT 1`
+        )
+        .get() as ReservationRow | undefined;
+    }
+
+    if (!row || row.status === "confirmed" || row.status === "released") {
+      return;
+    }
+
+    if (row.status === "expired") {
+      incrementBudget(database, "wallet", row.wallet, row.window_start, row.amount_usd);
+      incrementBudget(database, "global", null, row.window_start, row.amount_usd);
+    }
+
+    setReservationStatus(database, row.nonce, "confirmed");
+  });
+}
+
+/**
+ * Releases a reservation after a failed run. Pass the grant id or nonce to
+ * release the exact reservation; the legacy (wallet, amount) form releases the
+ * oldest matching open reservation.
+ *
+ * Releasing a reservation that reconciliation already expired does not credit
+ * the budget a second time.
+ */
+export function releaseBudget(
+  wallet: string,
+  amountUsd: number,
+  ref?: ReservationRef | string
+): void {
+  const reference: ReservationRef | undefined = typeof ref === "string" ? { grantId: ref } : ref;
+
+  runInTransaction((database) => {
+    const row = findReservation(database, reference, wallet, amountUsd);
+
+    if (!row) {
+      // Untracked legacy spend: keep the previous behaviour.
+      const windowStart = getDailyWindowStart();
+      decrementBudget(database, "wallet", wallet, windowStart, amountUsd);
+      decrementBudget(database, "global", null, windowStart, amountUsd);
+      return;
+    }
+
+    if (row.status !== "reserved") {
+      return;
+    }
+
+    decrementBudget(database, "wallet", row.wallet, row.window_start, row.amount_usd);
+    decrementBudget(database, "global", null, row.window_start, row.amount_usd);
+    setReservationStatus(database, row.nonce, "released");
   });
 }
 
@@ -188,7 +378,10 @@ function roundUsd(value: number): number {
   return Number(value.toFixed(6));
 }
 
-export function readBudgetSnapshot(wallet: string, windowStart = getDailyWindowStart()): BudgetSnapshot {
+export function readBudgetSnapshot(
+  wallet: string,
+  windowStart = getDailyWindowStart()
+): BudgetSnapshot {
   const database = getSponsorshipDb();
   const walletSpentUsd = readSpentUsd(database, "wallet", wallet, windowStart);
   const globalSpentUsd = readSpentUsd(database, "global", null, windowStart);

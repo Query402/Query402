@@ -21,7 +21,8 @@
     "migrate:analytics": "tsx src/scripts/migrate-db-json.ts",
     "lint": "eslint src",
     "format": "prettier --write src",
-    "format:check": "prettier --check src"
+    "format:check": "prettier --check src",
+    "sponsorship:reconcile": "tsx src/scripts/reconcile-sponsorship.ts"
   },
   "dependencies": {
     "@query402/shared": "0.1.0",

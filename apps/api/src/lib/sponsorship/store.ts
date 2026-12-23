@@ -18,6 +18,21 @@ CREATE TABLE IF NOT EXISTS sponsorship_nonces (
   consumed_at TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS sponsorship_reservations (
+  nonce TEXT PRIMARY KEY,
+  grant_id TEXT NOT NULL,
+  wallet TEXT NOT NULL,
+  amount_usd REAL NOT NULL,
+  window_start TEXT NOT NULL,
+  status TEXT NOT NULL CHECK (status IN ('reserved', 'confirmed', 'released', 'expired')),
+  reserved_at TEXT NOT NULL,
+  expires_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_sponsorship_reservations_status_expires
+  ON sponsorship_reservations (status, expires_at);
+
 CREATE TABLE IF NOT EXISTS idempotency_keys (
   key TEXT PRIMARY KEY,
   request_hash TEXT NOT NULL,
