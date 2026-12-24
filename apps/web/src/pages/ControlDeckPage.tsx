@@ -154,10 +154,32 @@ export default function ControlDeckPage() {
     machine.setAdapter(new FreighterAdapter());
     return machine;
   }, []);
+  const lastWalletIdentity = useRef<string | null>(null);
 
   useEffect(() => {
     return walletMachine.subscribe(setWalletState);
   }, [walletMachine]);
+
+  useEffect(() => {
+    if (walletState.status === "connecting" || walletState.status === "signing") {
+      return;
+    }
+
+    const identity =
+      walletState.status === "connected"
+        ? `${walletState.address ?? ""}:${walletState.network ?? ""}`
+        : null;
+    if (
+      walletState.status === "reconnecting" ||
+      (lastWalletIdentity.current !== null && identity !== lastWalletIdentity.current)
+    ) {
+      setResult(null);
+      setPreview(null);
+      setPreviewError(null);
+    }
+    lastWalletIdentity.current = identity;
+  }, [walletState.status, walletState.address, walletState.network]);
+
   const [queryInput, setQueryInput] = useState("latest stellar x402 updates");
   const [urlInput, setUrlInput] = useState("https://developers.stellar.org");
   const [selectedProvider, setSelectedProvider] = useState<string>(modeDefaultProvider.search);
@@ -647,15 +669,23 @@ export default function ControlDeckPage() {
                 type="button"
                 className="wallet-btn"
                 onClick={connectWallet}
-                disabled={walletConnected || walletState.status === "connecting"}
+                disabled={
+                  walletConnected ||
+                  walletState.status === "connecting" ||
+                  walletState.status === "reconnecting"
+                }
               >
-                {walletState.status === "connecting" ? "Connecting..." : "Connect Wallet"}
+                {walletState.status === "connecting"
+                  ? "Connecting..."
+                  : walletState.status === "reconnecting"
+                    ? "Reconnecting..."
+                    : "Connect Wallet"}
               </button>
               <button
                 type="button"
                 className="wallet-btn ghost"
                 onClick={disconnectWallet}
-                disabled={!walletConnected}
+                disabled={walletState.status === "disconnected"}
               >
                 Disconnect
               </button>

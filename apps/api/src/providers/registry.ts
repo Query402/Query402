@@ -30,15 +30,22 @@ const DEFAULT_CONFIG: CircuitBreakerConfig = {
   timeoutMs: 5000
 };
 
+export interface ProviderCircuitBreakerSnapshot {
+  observedAt: string;
+  providers: Array<{
+    providerId: string;
+    state: CircuitBreakerState | "unknown";
+  }>;
+}
+
 class CircuitBreaker {
   private failures = 0;
   private lastFailureTime = 0;
 
   constructor(private config: CircuitBreakerConfig = DEFAULT_CONFIG) {}
 
-  getState(): CircuitBreakerState {
+  getState(now = Date.now()): CircuitBreakerState {
     if (this.failures >= this.config.maxFailures) {
-      const now = Date.now();
       return now - this.lastFailureTime > this.config.cooldownMs ? "half-open" : "open";
     }
     return "closed";
@@ -95,6 +102,17 @@ export class DefaultProviderRegistry implements ProviderRegistry {
   register(adapter: ProviderAdapter): void {
     this.adapters.set(adapter.id, adapter);
     this.circuits.set(adapter.id, new CircuitBreaker(this.circuitConfig));
+  }
+
+  getCircuitBreakerSnapshot(providerIds: readonly string[]): ProviderCircuitBreakerSnapshot {
+    const observedAt = Date.now();
+    return {
+      observedAt: new Date(observedAt).toISOString(),
+      providers: providerIds.map((providerId) => ({
+        providerId,
+        state: this.circuits.get(providerId)?.getState(observedAt) ?? "unknown"
+      }))
+    };
   }
 
   async execute(

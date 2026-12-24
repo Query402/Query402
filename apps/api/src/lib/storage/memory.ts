@@ -18,7 +18,8 @@ import type {
   PaymentUsagePair,
   ReconciliationOptions,
   ReconciliationReport,
-  StorageRepository
+  StorageRepository,
+  UsagePaginationOptions
 } from "./types.js";
 
 const PENDING_STATUS_CODE = 0;
@@ -114,10 +115,27 @@ export class InMemoryStorageRepository implements StorageRepository {
     });
   }
 
-  async getUsageEvents(options?: PaginationOptions): Promise<UsageEvent[]> {
-    const offset = options?.offset ?? 0;
+  async getUsageEvents(options?: UsagePaginationOptions): Promise<UsageEvent[]> {
+    const records = [...this.usage].sort((a, b) => {
+      if (a.createdAt !== b.createdAt) {
+        return a.createdAt > b.createdAt ? -1 : 1;
+      }
+      if (a.id === b.id) {
+        return 0;
+      }
+      return a.id > b.id ? -1 : 1;
+    });
+    const cursor = options?.cursor;
+    const filteredRecords = cursor
+      ? records.filter(
+          (event) =>
+            event.createdAt < cursor.createdAt ||
+            (event.createdAt === cursor.createdAt && event.id < cursor.id)
+        )
+      : records;
+    const offset = cursor ? 0 : (options?.offset ?? 0);
     const limit = options?.limit ?? this.usage.length;
-    return this.usage.slice(offset, offset + limit);
+    return filteredRecords.slice(offset, offset + limit);
   }
 
   async getPaymentAttempts(options?: PaginationOptions): Promise<PaymentAttempt[]> {

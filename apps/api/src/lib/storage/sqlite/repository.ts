@@ -27,7 +27,8 @@ import type {
   PaymentUsagePair,
   ReconciliationOptions,
   ReconciliationReport,
-  StorageRepository
+  StorageRepository,
+  UsagePaginationOptions
 } from "../types.js";
 import { closeAnalyticsDb, getAnalyticsDb, runInAnalyticsTransaction } from "./store.js";
 
@@ -74,7 +75,7 @@ function trimUsageEvents(database: Database.Database): void {
     DELETE FROM usage_events
     WHERE id IN (
       SELECT id FROM usage_events
-      ORDER BY created_at DESC
+      ORDER BY created_at DESC, id DESC
       LIMIT -1 OFFSET ${MAX_USAGE_EVENTS}
     );
   `);
@@ -201,19 +202,33 @@ export class SqliteStorageRepository implements StorageRepository {
     );
   }
 
-  async getUsageEvents(options?: PaginationOptions): Promise<UsageEvent[]> {
+  async getUsageEvents(options?: UsagePaginationOptions): Promise<UsageEvent[]> {
     return defer(() => {
       const database = getAnalyticsDb(this.dbPath);
       const limit = options?.limit ?? MAX_USAGE_EVENTS;
       const offset = options?.offset ?? 0;
 
-      const rows = database
-        .prepare(
-          `SELECT * FROM usage_events
-           ORDER BY created_at DESC
-           LIMIT ? OFFSET ?`
-        )
-        .all(limit, offset) as Record<string, unknown>[];
+      const rows = options?.cursor
+        ? (database
+            .prepare(
+              `SELECT * FROM usage_events
+               WHERE created_at < ? OR (created_at = ? AND id < ?)
+               ORDER BY created_at DESC, id DESC
+               LIMIT ?`
+            )
+            .all(
+              options.cursor.createdAt,
+              options.cursor.createdAt,
+              options.cursor.id,
+              limit
+            ) as Record<string, unknown>[])
+        : (database
+            .prepare(
+              `SELECT * FROM usage_events
+               ORDER BY created_at DESC, id DESC
+               LIMIT ? OFFSET ?`
+            )
+            .all(limit, offset) as Record<string, unknown>[]);
 
       return rows.map(rowToUsageEvent);
     });

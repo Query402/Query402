@@ -12,6 +12,15 @@ export interface PaginationOptions {
   offset?: number;
 }
 
+export interface UsageEventCursor {
+  createdAt: string;
+  id: string;
+}
+
+export interface UsagePaginationOptions extends PaginationOptions {
+  cursor?: UsageEventCursor;
+}
+
 export interface AnalyticsQueryOptions {
   recentUsageLimit?: number;
   recentPaymentLimit?: number;
@@ -94,7 +103,7 @@ export interface StorageRepository {
   savePaymentAttempt(payment: PaymentAttempt): Promise<void>;
   persistPaymentAndUsage(pair: PaymentUsagePair): Promise<void>;
 
-  getUsageEvents(options?: PaginationOptions): Promise<UsageEvent[]>;
+  getUsageEvents(options?: UsagePaginationOptions): Promise<UsageEvent[]>;
   getPaymentAttempts(options?: PaginationOptions): Promise<PaymentAttempt[]>;
   /** Attempts created in the range, newest first (ties by id, descending), at most `limit`. */
   getPaymentAttemptsInRange(range: PaymentAttemptRange): Promise<PaymentAttempt[]>;
