@@ -20,6 +20,7 @@ import type {
   AnalyticsQueryOptions,
   IdempotencyAcquireResult,
   PaginationOptions,
+  PaymentAttemptRange,
   PaymentUsagePair,
   ReconciliationOptions,
   ReconciliationReport,
@@ -228,6 +229,22 @@ export class SqliteStorageRepository implements StorageRepository {
            LIMIT ? OFFSET ?`
         )
         .all(limit, offset) as Record<string, unknown>[];
+
+      return rows.map(rowToPaymentAttempt);
+    });
+  }
+
+  async getPaymentAttemptsInRange(range: PaymentAttemptRange): Promise<PaymentAttempt[]> {
+    return defer(() => {
+      const database = getAnalyticsDb(this.dbPath);
+      const rows = database
+        .prepare(
+          `SELECT * FROM payment_attempts
+           WHERE created_at >= ? AND created_at <= ?
+           ORDER BY created_at DESC, id DESC
+           LIMIT ?`
+        )
+        .all(range.since, range.until, range.limit) as Record<string, unknown>[];
 
       return rows.map(rowToPaymentAttempt);
     });

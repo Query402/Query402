@@ -11,6 +11,7 @@ import type {
   AnalyticsQueryOptions,
   IdempotencyAcquireResult,
   PaginationOptions,
+  PaymentAttemptRange,
   PaymentUsagePair,
   ReconciliationOptions,
   ReconciliationReport,
@@ -120,6 +121,17 @@ export class InMemoryStorageRepository implements StorageRepository {
     const offset = options?.offset ?? 0;
     const limit = options?.limit ?? this.payments.length;
     return this.payments.slice(offset, offset + limit);
+  }
+
+  async getPaymentAttemptsInRange(range: PaymentAttemptRange): Promise<PaymentAttempt[]> {
+    return this.payments
+      .filter((payment) => payment.createdAt >= range.since && payment.createdAt <= range.until)
+      .sort(
+        (a, b) =>
+          (a.createdAt === b.createdAt ? 0 : a.createdAt < b.createdAt ? 1 : -1) ||
+          (a.id < b.id ? 1 : a.id > b.id ? -1 : 0)
+      )
+      .slice(0, range.limit);
   }
 
   async getAnalyticsSummary(options?: AnalyticsQueryOptions): Promise<AnalyticsSummary> {

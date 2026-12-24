@@ -6,8 +6,13 @@ import { config } from "../lib/config.js";
 import {
   savePaymentAttempt,
   saveUsageEvent,
-  getDetailedAnalyticsData
+  getDetailedAnalyticsData,
+  getPaymentFailureBreakdownData
 } from "../lib/persistence.js";
+import {
+  DEFAULT_FAILURE_WINDOW_HOURS,
+  MAX_FAILURE_WINDOW_HOURS
+} from "../lib/payment-failure-breakdown.js";
 import { getPaymentEvidence } from "../lib/payment-evidence.js";
 
 export const protectedRouter = Router();
@@ -102,12 +107,34 @@ protectedRouter.get("/x402/scrape", async (req, res, next) => {
 /**
  * Detailed analytics endpoint - for authorized access only
  * Includes transaction hashes and payer key hashes (but never full addresses)
- * GET /x402/analytics/detailed?cursor=<cursor>&limit=<limit>
+ * GET /x402/analytics/detailed?cursor=<cursor>&limit=<limit>&failureWindowHours=<hours>
+ *
+ * `paymentFailures` breaks payment failures down by provider, payment source and error code over
+ * the last `failureWindowHours` (default 24, at most the analytics retention). It holds counts and
+ * rates only, so it adds no field the response did not already allow.
  */
-protectedRouter.get("/x402/analytics/detailed", (_req, res, next) => {
+protectedRouter.get("/x402/analytics/detailed", async (_req, res, next) => {
   try {
     const cursor = typeof _req.query.cursor === "string" ? _req.query.cursor : undefined;
     const limit = typeof _req.query.limit === "string" ? parseInt(_req.query.limit, 10) : undefined;
+    const rawWindow = _req.query.failureWindowHours;
+    const failureWindowHours =
+      rawWindow === undefined
+        ? DEFAULT_FAILURE_WINDOW_HOURS
+        : typeof rawWindow === "string" && /^\d{1,4}$/.test(rawWindow)
+          ? Number(rawWindow)
+          : NaN;
+
+    if (
+      !Number.isInteger(failureWindowHours) ||
+      failureWindowHours < 1 ||
+      failureWindowHours > MAX_FAILURE_WINDOW_HOURS
+    ) {
+      return res.status(400).json({
+        error: "Invalid failureWindowHours parameter",
+        message: `failureWindowHours must be a whole number between 1 and ${MAX_FAILURE_WINDOW_HOURS}`
+      });
+    }
 
     // Validate limit
     if (limit !== undefined && (isNaN(limit) || limit < 1 || limit > 100)) {
@@ -118,11 +145,11 @@ protectedRouter.get("/x402/analytics/detailed", (_req, res, next) => {
     }
 
     const analytics = getDetailedAnalyticsData(cursor, limit);
-    res.json(analytics);
-  } catch (error: any) {
+    const paymentFailures = await getPaymentFailureBreakdownData(failureWindowHours);
+    res.json({ ...analytics, paymentFailures });
+  } catch {
     res.status(400).json({
-      error: "Invalid analytics request",
-      message: error?.message ?? "Unknown error"
+      error: "Invalid analytics request"
     });
   }
 });
