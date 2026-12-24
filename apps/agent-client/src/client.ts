@@ -57,9 +57,10 @@ function isRedirectStatus(status: number): boolean {
  */
 export async function fetchValidatedChallenge(
   endpoint: string,
-  fetchImpl: typeof fetch = fetch
+  fetchFn: typeof fetch = fetch,
+  signal?: AbortSignal
 ): Promise<PaymentRequired> {
-  const probe = await fetchImpl(endpoint, { method: "GET" });
+  const probe = await fetchFn(endpoint, { method: "GET", signal });
   if (probe.status !== 402) {
     throw new Error(`Expected a 402 challenge from ${endpoint} but got status ${probe.status}.`);
   }
@@ -124,7 +125,9 @@ export function buildPaidQueryEndpoint(input: {
 }
 
 function isNetworkFailure(error: unknown) {
-  return error instanceof TypeError || error instanceof DOMException;
+  return (
+    error instanceof TypeError || (error instanceof DOMException && error.name !== "AbortError")
+  );
 }
 
 function formatNetworkFailure(error: unknown, apiBaseUrl: string) {
@@ -137,6 +140,23 @@ export type WalletSigner = {
   signAuthEntry: (...args: unknown[]) => Promise<unknown>;
   signTransaction?: (...args: unknown[]) => Promise<unknown>;
 };
+
+export type PaidQueryStage = "catalog" | "challenge" | "wallet" | "response";
+
+export type PaidQueryProgressEvent =
+  | {
+      type: "stage";
+      stage: PaidQueryStage;
+      status: "started" | "completed" | "failed";
+      elapsedMs: number;
+    }
+  | {
+      type: "outcome";
+      outcome: "success" | "failure";
+      elapsedMs: number;
+    };
+
+export type PaidQueryObserver = (event: PaidQueryProgressEvent) => void;
 
 export type RunPaidQueryDeps = {
   fetch?: typeof fetch;
@@ -153,6 +173,8 @@ export type RunPaidQueryDeps = {
     quote: RequestedQuote
   ) => Promise<Record<string, string>>;
   nowMs?: number;
+  /** Receives metadata-only progress events; observer exceptions are isolated. */
+  observer?: PaidQueryObserver;
 };
 
 async function resolveQuoteFromCatalog(
@@ -263,14 +285,85 @@ export async function fetchWithQuoteBoundPayment(
   return paidResponse;
 }
 
+type ProgressReporter = {
+  stage<T>(stage: PaidQueryStage, operation: () => Promise<T>): Promise<T>;
+  finish(outcome: "success" | "failure"): void;
+};
+
+function createProgressReporter(observer?: PaidQueryObserver): ProgressReporter {
+  const startedAt = Date.now();
+  let finished = false;
+  const emit = (event: PaidQueryProgressEvent) => {
+    if (!observer) return;
+    try {
+      observer(event);
+    } catch {
+      // Observers are diagnostics and must not interrupt a paid query.
+    }
+  };
+
+  return {
+    async stage<T>(stage: PaidQueryStage, operation: () => Promise<T>): Promise<T> {
+      const stageStartedAt = Date.now();
+      emit({ type: "stage", stage, status: "started", elapsedMs: 0 });
+      try {
+        const result = await operation();
+        emit({
+          type: "stage",
+          stage,
+          status: "completed",
+          elapsedMs: Date.now() - stageStartedAt
+        });
+        return result;
+      } catch (error) {
+        emit({
+          type: "stage",
+          stage,
+          status: "failed",
+          elapsedMs: Date.now() - stageStartedAt
+        });
+        throw error;
+      }
+    },
+    finish(outcome) {
+      if (finished) return;
+      finished = true;
+      emit({ type: "outcome", outcome, elapsedMs: Date.now() - startedAt });
+    }
+  };
+}
+
 export async function runPaidQuery(
   input: {
     mode: "search" | "news" | "scrape";
     provider: string;
     query?: string;
     url?: string;
+    signal?: AbortSignal;
   },
   deps: RunPaidQueryDeps = {}
+) {
+  const progress = createProgressReporter(deps.observer);
+  try {
+    const result = await runPaidQueryInternal(input, deps, progress);
+    progress.finish(result.ok ? "success" : "failure");
+    return result;
+  } catch (error) {
+    progress.finish("failure");
+    throw error;
+  }
+}
+
+async function runPaidQueryInternal(
+  input: {
+    mode: "search" | "news" | "scrape";
+    provider: string;
+    query?: string;
+    url?: string;
+    signal?: AbortSignal;
+  },
+  deps: RunPaidQueryDeps,
+  progress: ProgressReporter
 ) {
   const fetchFn = deps.fetch ?? fetch;
   const endpoint = buildPaidQueryEndpoint(input);
@@ -284,8 +377,11 @@ export async function runPaidQuery(
   let quote: RequestedQuote | undefined = deps.quote;
   if (!isDemoMode && !quote) {
     try {
-      quote = await resolveQuoteFromCatalog(input.provider, fetchFn, apiBaseUrl);
+      quote = await progress.stage("catalog", () =>
+        resolveQuoteFromCatalog(input.provider, fetchFn, apiBaseUrl)
+      );
     } catch (error) {
+      if (input.signal?.aborted) throw error;
       if (isNetworkFailure(error)) {
         throw new Error(formatNetworkFailure(error, apiBaseUrl), { cause: error });
       }
@@ -309,64 +405,77 @@ export async function runPaidQuery(
 
   let response: Response;
   try {
-    response = isDemoMode
-      ? await fetchFn(endpoint, {
+    if (isDemoMode) {
+      response = await progress.stage("response", () =>
+        fetchFn(endpoint, {
           method: "GET",
           headers: {
             "x-query402-demo-paid": "true",
             "payment-response": `demo_tx_${nanoid(10)}`,
             "Idempotency-Key": idempotencyKey
-          }
+          },
+          signal: input.signal
         })
-      : await (async () => {
-          if (!quote) {
-            throw new QuoteBindError(
-              "challenge_empty",
-              "Payment challenge is empty or incomplete; refusing to sign"
-            );
-          }
+      );
+    } else {
+      if (!quote) {
+        throw new QuoteBindError(
+          "challenge_empty",
+          "Payment challenge is empty or incomplete; refusing to sign"
+        );
+      }
 
-          const network = config.STELLAR_NETWORK;
-          const secretKey = config.DEMO_CLIENT_SECRET_KEY;
-          if (!secretKey && !deps.createWallet && !deps.createPaymentHeaders) {
-            throw new Error("DEMO_CLIENT_SECRET_KEY is required when DEMO_MODE is false");
-          }
+      const network = config.STELLAR_NETWORK;
+      const secretKey = config.DEMO_CLIENT_SECRET_KEY;
+      if (!secretKey && !deps.createWallet && !deps.createPaymentHeaders) {
+        throw new Error("DEMO_CLIENT_SECRET_KEY is required when DEMO_MODE is false");
+      }
 
-          // Issue #176: compare the 402 challenge to this CLI's configuration
-          // BEFORE asking for a signature. This fetches and validates the
-          // challenge; on mismatch it throws and the signer below is never
-          // constructed.
-          const validatedChallenge = await fetchValidatedChallenge(endpoint, fetchFn);
+      // Issue #176: compare the 402 challenge to this CLI's configuration
+      // BEFORE asking for a signature. This fetches and validates the
+      // challenge; on mismatch it throws and the signer below is never
+      // constructed.
+      const validatedChallenge = await progress.stage("challenge", () =>
+        fetchValidatedChallenge(endpoint, fetchFn, input.signal)
+      );
 
-          const wallet = deps.createWallet
-            ? deps.createWallet(secretKey ?? "test-secret", network)
-            : createEd25519Signer(secretKey!, network as `${string}:${string}`);
+      const client = await progress.stage("wallet", async () => {
+        const wallet = deps.createWallet
+          ? deps.createWallet(secretKey ?? "test-secret", network)
+          : createEd25519Signer(secretKey!, network as `${string}:${string}`);
 
-          const client = new x402Client().register(
-            "stellar:*",
-            new ExactStellarScheme(wallet as never, { url: config.STELLAR_RPC_URL })
-          );
+        return new x402Client().register(
+          "stellar:*",
+          new ExactStellarScheme(wallet as never, { url: config.STELLAR_RPC_URL })
+        );
+      });
 
-          return fetchWithQuoteBoundPayment(
-            endpoint,
-            {
-              method: "GET",
-              headers: {
-                "Idempotency-Key": idempotencyKey
-              }
+      response = await progress.stage("response", () =>
+        fetchWithQuoteBoundPayment(
+          endpoint,
+          {
+            method: "GET",
+            headers: {
+              "Idempotency-Key": idempotencyKey
             },
-            quote,
-            {
-              fetch: fetchFn,
-              client,
-              createPaymentHeaders: deps.createPaymentHeaders,
-              nowMs: deps.nowMs,
-              paymentRequired: validatedChallenge
-            }
-          );
-        })();
+            signal: input.signal
+          },
+          quote,
+          {
+            fetch: fetchFn,
+            client,
+            createPaymentHeaders: deps.createPaymentHeaders,
+            nowMs: deps.nowMs,
+            paymentRequired: validatedChallenge
+          }
+        )
+      );
+    }
   } catch (error) {
     if (error instanceof QuoteBindError || error instanceof PaidRedirectError) {
+      throw error;
+    }
+    if (input.signal?.aborted) {
       throw error;
     }
     if (isNetworkFailure(error)) {

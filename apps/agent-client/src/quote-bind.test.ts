@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { USDC_TESTNET_ADDRESS, convertToTokenAmount } from "@x402/stellar";
 import { encodePaymentRequiredHeader } from "@x402/core/http";
 import {
@@ -15,6 +15,12 @@ const ASSET = USDC_TESTNET_ADDRESS;
 const PROVIDER = "search.basic";
 const PRICE_USD = 0.01;
 const AMOUNT = convertToTokenAmount(PRICE_USD.toFixed(7));
+const ORIGINAL_MAX_PRICE_USD = process.env.X402_MAX_PRICE_USD;
+
+afterEach(() => {
+  if (ORIGINAL_MAX_PRICE_USD === undefined) delete process.env.X402_MAX_PRICE_USD;
+  else process.env.X402_MAX_PRICE_USD = ORIGINAL_MAX_PRICE_USD;
+});
 
 const exactQuote = buildRequestedQuote({
   provider: PROVIDER,
@@ -161,7 +167,7 @@ describe("fetchWithQuoteBoundPayment / runPaidQuery quote binding", () => {
         );
       }
       calls += 1;
-      if (calls === 1) {
+      if (calls <= 2) {
         return challengeResponse(paymentRequired);
       }
       return new Response(JSON.stringify({ ok: true, result: { priceUsd: PRICE_USD } }), {
@@ -175,14 +181,15 @@ describe("fetchWithQuoteBoundPayment / runPaidQuery quote binding", () => {
     process.env.API_BASE_URL = "http://localhost:3001";
     process.env.STELLAR_NETWORK = NETWORK;
     process.env.X402_ASSET = ASSET;
+    process.env.X402_MAX_PRICE_USD = "0.1";
     vi.resetModules();
 
     const { runPaidQuery: run } = await import("./client.js");
+    const observer = vi.fn();
     const result = await run(
       { mode: "search", provider: PROVIDER, query: "stellar" },
       {
         fetch: fetchStub as unknown as typeof fetch,
-        quote: exactQuote,
         createWallet: () => ({
           address: "GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAWHF",
           signAuthEntry: async () => {
@@ -192,7 +199,8 @@ describe("fetchWithQuoteBoundPayment / runPaidQuery quote binding", () => {
         createPaymentHeaders: async () => {
           await sign();
           return { "PAYMENT-SIGNATURE": "signed-fixture" };
-        }
+        },
+        observer
       }
     );
 
@@ -200,6 +208,15 @@ describe("fetchWithQuoteBoundPayment / runPaidQuery quote binding", () => {
     expect(result.status).toBe(200);
     expect(result.ok).toBe(true);
     expect(result.quote).toEqual(exactQuote);
+    expect(
+      observer.mock.calls
+        .map(([event]) => event)
+        .filter((event) => event.type === "stage" && event.status === "started")
+        .map((event) => event.stage)
+    ).toEqual(["catalog", "challenge", "wallet", "response"]);
+    expect(observer.mock.calls.filter(([event]) => event.type === "outcome")).toEqual([
+      [expect.objectContaining({ type: "outcome", outcome: "success" })]
+    ]);
   });
 
   it("does not sign when the challenge amount differs", async () => {
