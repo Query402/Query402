@@ -167,7 +167,7 @@ describe("fetchWithQuoteBoundPayment / runPaidQuery quote binding", () => {
         );
       }
       calls += 1;
-      if (calls <= 2) {
+      if (calls === 1) {
         return challengeResponse(paymentRequired);
       }
       return new Response(JSON.stringify({ ok: true, result: { priceUsd: PRICE_USD } }), {
@@ -204,6 +204,7 @@ describe("fetchWithQuoteBoundPayment / runPaidQuery quote binding", () => {
       }
     );
 
+    expect(calls).toBe(2); // One challenge and one payment-bearing request.
     expect(sign).toHaveBeenCalledTimes(1);
     expect(result.status).toBe(200);
     expect(result.ok).toBe(true);
