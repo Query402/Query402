@@ -16,6 +16,7 @@ import type {
 import type {
   PaginationOptions,
   AnalyticsQueryOptions,
+  DailySettledSpendQueryOptions,
   PaymentUsagePair,
   ReconciliationOptions,
   ReconciliationReport
@@ -183,6 +184,10 @@ export async function getReconciliationReport(
   options?: ReconciliationOptions
 ): Promise<ReconciliationReport> {
   return getStorageRepository().getReconciliationReport(options);
+}
+
+export async function getDailySettledSpend(options?: DailySettledSpendQueryOptions) {
+  return getStorageRepository().getDailySettledSpend(options);
 }
 
 export async function persistPaidRequest(input: PersistPaidRequestInput): Promise<void> {

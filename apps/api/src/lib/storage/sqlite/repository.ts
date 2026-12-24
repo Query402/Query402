@@ -3,10 +3,12 @@ import { existsSync } from "node:fs";
 import { configuredDataDirectory, resolveConfinedDataPath } from "../paths.js";
 import type {
   AnalyticsSummary,
+  DailySettledSpendByNetwork,
   PaymentAttempt,
   SettlementDigest,
   UsageEvent
 } from "@query402/shared";
+import { buildDailySettledSpendByNetwork } from "../../analytics-daily-spend.js";
 import { DEFAULT_RECENT_LIMIT, MAX_PAYMENT_ATTEMPTS, MAX_USAGE_EVENTS } from "../constants.js";
 import { buildReconciliationReport } from "../reconcile.js";
 import {
@@ -18,6 +20,7 @@ import {
 } from "../serialization.js";
 import type {
   AnalyticsQueryOptions,
+  DailySettledSpendQueryOptions,
   IdempotencyAcquireResult,
   PaginationOptions,
   PaymentAttemptRange,
@@ -274,6 +277,19 @@ export class SqliteStorageRepository implements StorageRepository {
         recentUsageLimit,
         recentPaymentLimit
       });
+    });
+  }
+
+  async getDailySettledSpend(
+    options?: DailySettledSpendQueryOptions
+  ): Promise<DailySettledSpendByNetwork> {
+    return defer(() => {
+      const database = getAnalyticsDb(this.dbPath);
+      const paymentRows = database
+        .prepare(`SELECT * FROM payment_attempts ORDER BY created_at ASC`)
+        .all() as Record<string, unknown>[];
+
+      return buildDailySettledSpendByNetwork(paymentRows.map(rowToPaymentAttempt), options);
     });
   }
 

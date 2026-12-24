@@ -1,14 +1,17 @@
 import type {
   AnalyticsSummary,
+  DailySettledSpendByNetwork,
   PaymentAttempt,
   SettlementDigest,
   UsageEvent
 } from "@query402/shared";
+import { buildDailySettledSpendByNetwork } from "../analytics-daily-spend.js";
 import { MAX_PAYMENT_ATTEMPTS, MAX_USAGE_EVENTS } from "./constants.js";
 import { buildReconciliationReport } from "./reconcile.js";
 import { buildAnalyticsSummary } from "./serialization.js";
 import type {
   AnalyticsQueryOptions,
+  DailySettledSpendQueryOptions,
   IdempotencyAcquireResult,
   PaginationOptions,
   PaymentAttemptRange,
@@ -136,6 +139,12 @@ export class InMemoryStorageRepository implements StorageRepository {
 
   async getAnalyticsSummary(options?: AnalyticsQueryOptions): Promise<AnalyticsSummary> {
     return buildAnalyticsSummary(this.usage, this.payments, options);
+  }
+
+  async getDailySettledSpend(
+    options?: DailySettledSpendQueryOptions
+  ): Promise<DailySettledSpendByNetwork> {
+    return buildDailySettledSpendByNetwork(this.payments, options);
   }
 
   async getSettlementDigest(): Promise<SettlementDigest> {

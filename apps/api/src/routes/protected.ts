@@ -7,7 +7,8 @@ import {
   savePaymentAttempt,
   saveUsageEvent,
   getDetailedAnalyticsData,
-  getPaymentFailureBreakdownData
+  getPaymentFailureBreakdownData,
+  getDailySettledSpend
 } from "../lib/persistence.js";
 import {
   DEFAULT_FAILURE_WINDOW_HOURS,
@@ -146,7 +147,8 @@ protectedRouter.get("/x402/analytics/detailed", async (_req, res, next) => {
 
     const analytics = getDetailedAnalyticsData(cursor, limit);
     const paymentFailures = await getPaymentFailureBreakdownData(failureWindowHours);
-    res.json({ ...analytics, paymentFailures });
+    const dailySettledSpendByNetwork = await getDailySettledSpend();
+    res.json({ ...analytics, paymentFailures, dailySettledSpendByNetwork });
   } catch {
     res.status(400).json({
       error: "Invalid analytics request"

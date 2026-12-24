@@ -1,9 +1,11 @@
 import type {
   AnalyticsSummary,
+  DailySettledSpendByNetwork,
   PaymentAttempt,
   UsageEvent,
   SettlementDigest
 } from "@query402/shared";
+import type { DailySettledSpendOptions } from "../analytics-daily-spend.js";
 
 export interface PaginationOptions {
   limit?: number;
@@ -23,6 +25,8 @@ export interface PaymentAttemptRange {
   /** Most rows to return, newest first. */
   limit: number;
 }
+
+export type DailySettledSpendQueryOptions = DailySettledSpendOptions;
 
 export interface PaymentUsagePair {
   payment: PaymentAttempt;
@@ -95,6 +99,7 @@ export interface StorageRepository {
   /** Attempts created in the range, newest first (ties by id, descending), at most `limit`. */
   getPaymentAttemptsInRange(range: PaymentAttemptRange): Promise<PaymentAttempt[]>;
   getAnalyticsSummary(options?: AnalyticsQueryOptions): Promise<AnalyticsSummary>;
+  getDailySettledSpend(options?: DailySettledSpendQueryOptions): Promise<DailySettledSpendByNetwork>;
   getSettlementDigest(): Promise<SettlementDigest>;
   /** Read-only usage/payment reconciliation diagnostic. */
   getReconciliationReport(options?: ReconciliationOptions): Promise<ReconciliationReport>;
