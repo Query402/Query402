@@ -31,6 +31,7 @@ import type {
 import { API_BASE_URL, fetchHealth, fetchJson, money } from "../lib/api.js";
 import {
   BudgetGate,
+  canSelectSponsoredPayment,
   evaluateSponsorshipEligibility,
   fetchSponsorshipEnabled,
   fetchSponsorshipPreview,
@@ -834,7 +835,7 @@ export default function ControlDeckPage() {
                   paymentMode === "sponsored" ? "payment-mode-btn active" : "payment-mode-btn"
                 }
                 onClick={() => setPaymentMode("sponsored")}
-                disabled={!walletConnected || !sponsorshipEnabled || !budgetGateDecision.allowed}
+                disabled={!canSelectSponsoredPayment({ walletConnected, sponsorshipEnabled })}
               >
                 Sponsored tx
               </button>
