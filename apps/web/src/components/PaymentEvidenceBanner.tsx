@@ -2,6 +2,7 @@ import { AlertCircle, AlertTriangle, ExternalLink, ShieldCheck, HelpCircle } fro
 import type { Query402Receipt } from "@query402/shared";
 import type { PaidQueryResponse } from "../types.js";
 import { evaluatePaymentEvidenceGate } from "../lib/receipt.js";
+import PaymentEvidenceTimeline from "./PaymentEvidenceTimeline.js";
 
 export interface EvidenceInfo {
   status: "demo" | "verified" | "failed" | "missing";
@@ -140,6 +141,8 @@ export default function PaymentEvidenceBanner({
           <ExternalLink size={13} />
         </a>
       )}
+
+      <PaymentEvidenceTimeline receipt={gate.receipt} now={now} />
     </div>
   );
 }

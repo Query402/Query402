@@ -2762,6 +2762,8 @@ body {
 /* Payment Evidence Banners */
 .payment-banner {
   display: flex;
+  flex-wrap: wrap;
+  gap: 0.6rem;
   justify-content: space-between;
   align-items: center;
   border-radius: 12px;
@@ -2800,6 +2802,28 @@ body {
   margin: 0;
   font-size: 0.74rem;
   line-height: 1.4;
+}
+
+.payment-evidence-timeline {
+  flex-basis: 100%;
+  margin: 0;
+  padding-left: 1.1rem;
+  font-size: 0.72rem;
+  line-height: 1.5;
+}
+
+.payment-evidence-timeline-item > * {
+  margin-right: 0.5rem;
+}
+
+.payment-evidence-timeline-label {
+  font-weight: 600;
+}
+
+.payment-evidence-timeline-item--missing,
+.payment-evidence-timeline-item--stale,
+.payment-evidence-timeline-item--conflict {
+  color: #fbbf24;
 }
 
 .payment-banner-link {
