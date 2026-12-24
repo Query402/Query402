@@ -217,34 +217,40 @@ export async function fetchWithQuoteBoundPayment(
     client: x402Client;
     createPaymentHeaders?: RunPaidQueryDeps["createPaymentHeaders"];
     nowMs?: number;
+    /** Challenge already fetched and validated by the caller. */
+    paymentRequired?: unknown;
   }
 ): Promise<Response> {
   const fetchFn = options.fetch ?? fetch;
   const httpClient = new x402HTTPClient(options.client);
 
-  const firstResponse = await fetchFn(endpoint, init);
-  if (firstResponse.status !== 402) {
-    return firstResponse;
-  }
-
   let paymentRequired: unknown;
-  try {
-    const getHeader = (name: string) => firstResponse.headers.get(name);
-    let body: unknown;
-    try {
-      const text = await firstResponse.text();
-      if (text) {
-        body = JSON.parse(text);
-      }
-    } catch {
-      // Header-only challenges are valid.
+  if (options.paymentRequired) {
+    paymentRequired = options.paymentRequired;
+  } else {
+    const firstResponse = await fetchFn(endpoint, init);
+    if (firstResponse.status !== 402) {
+      return firstResponse;
     }
-    paymentRequired = httpClient.getPaymentRequiredResponse(getHeader, body);
-  } catch {
-    throw new QuoteBindError(
-      "challenge_empty",
-      "Payment challenge is empty or incomplete; refusing to sign"
-    );
+
+    try {
+      const getHeader = (name: string) => firstResponse.headers.get(name);
+      let body: unknown;
+      try {
+        const text = await firstResponse.text();
+        if (text) {
+          body = JSON.parse(text);
+        }
+      } catch {
+        // Header-only challenges are valid.
+      }
+      paymentRequired = httpClient.getPaymentRequiredResponse(getHeader, body);
+    } catch {
+      throw new QuoteBindError(
+        "challenge_empty",
+        "Payment challenge is empty or incomplete; refusing to sign"
+      );
+    }
   }
 
   const challenge = extractChallengeFromPaymentRequired(paymentRequired);
@@ -429,7 +435,7 @@ async function runPaidQueryInternal(
       // BEFORE asking for a signature. This fetches and validates the
       // challenge; on mismatch it throws and the signer below is never
       // constructed.
-      await progress.stage("challenge", () =>
+      const validatedChallenge = await progress.stage("challenge", () =>
         fetchValidatedChallenge(endpoint, fetchFn, input.signal)
       );
 
@@ -459,7 +465,8 @@ async function runPaidQueryInternal(
             fetch: fetchFn,
             client,
             createPaymentHeaders: deps.createPaymentHeaders,
-            nowMs: deps.nowMs
+            nowMs: deps.nowMs,
+            paymentRequired: validatedChallenge
           }
         )
       );
