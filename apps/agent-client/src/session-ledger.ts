@@ -105,33 +105,21 @@ function normalizeNetwork(event: SessionCompletionEvent): string {
 
 function normalizeMode(event: SessionCompletionEvent): string {
   return (
-    event.paymentMode ??
-    event.payment_mode ??
-    event.mode ??
+    (event.paymentMode ?? event.payment_mode ?? event.mode ?? "unknown").toString().trim() ||
     "unknown"
-  )
-    .toString()
-    .trim() || "unknown";
+  );
 }
 
 function normalizeStatus(event: SessionCompletionEvent): string {
   return (
-    event.status ??
-    event.paymentStatus ??
-    event.payment_status ??
+    (event.status ?? event.paymentStatus ?? event.payment_status ?? "unknown").toString().trim() ||
     "unknown"
-  )
-    .toString()
-    .trim() || "unknown";
+  );
 }
 
 function normalizeAmount(event: SessionCompletionEvent): number {
   const value =
-    event.amountUsd ??
-    event.amount_usd ??
-    event.priceUsd ??
-    event.price_usd ??
-    event.price;
+    event.amountUsd ?? event.amount_usd ?? event.priceUsd ?? event.price_usd ?? event.price;
   return typeof value === "number" && Number.isFinite(value) && value > 0 ? value : 0;
 }
 

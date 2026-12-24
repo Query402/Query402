@@ -271,25 +271,25 @@ function readTargetSnapshot(targetPath: string): TargetSnapshot {
     database = new Database(targetPath, { readonly: true, fileMustExist: true });
     const tables = new Set(
       (
-        database
-          .prepare(`SELECT name FROM sqlite_master WHERE type = 'table'`)
-          .all() as { name: string }[]
+        database.prepare(`SELECT name FROM sqlite_master WHERE type = 'table'`).all() as {
+          name: string;
+        }[]
       ).map((row) => row.name)
     );
 
     const usageIds = tables.has("usage_events")
       ? new Set(
-          (
-            database.prepare(`SELECT id FROM usage_events`).all() as { id: string }[]
-          ).map((row) => row.id)
+          (database.prepare(`SELECT id FROM usage_events`).all() as { id: string }[]).map(
+            (row) => row.id
+          )
         )
       : new Set<string>();
 
     const paymentIds = tables.has("payment_attempts")
       ? new Set(
-          (
-            database.prepare(`SELECT id FROM payment_attempts`).all() as { id: string }[]
-          ).map((row) => row.id)
+          (database.prepare(`SELECT id FROM payment_attempts`).all() as { id: string }[]).map(
+            (row) => row.id
+          )
         )
       : new Set<string>();
 
@@ -297,7 +297,9 @@ function readTargetSnapshot(targetPath: string): TargetSnapshot {
       ? new Set(
           (
             database
-              .prepare(`SELECT transaction_hash FROM payment_attempts WHERE transaction_hash IS NOT NULL`)
+              .prepare(
+                `SELECT transaction_hash FROM payment_attempts WHERE transaction_hash IS NOT NULL`
+              )
               .all() as { transaction_hash: string }[]
           ).map((row) => row.transaction_hash)
         )
@@ -371,10 +373,7 @@ function recordSkip(
   }
 }
 
-function classifyUsageRows(
-  rows: unknown[],
-  snapshot: TargetSnapshot
-): TableClassification {
+function classifyUsageRows(rows: unknown[], snapshot: TargetSnapshot): TableClassification {
   const preview: LegacyMigrationPreviewTable = {
     total: rows.length,
     importable: 0,
@@ -392,7 +391,10 @@ function classifyUsageRows(
     const parsed = usageEventSchema.safeParse(row);
     if (!parsed.success) {
       const rawId =
-        row && typeof row === "object" && "id" in row && typeof (row as { id: unknown }).id === "string"
+        row &&
+        typeof row === "object" &&
+        "id" in row &&
+        typeof (row as { id: unknown }).id === "string"
           ? (row as { id: string }).id
           : undefined;
       recordSkip(
@@ -408,13 +410,27 @@ function classifyUsageRows(
 
     const id = parsed.data.id;
     if (seenIds.has(id)) {
-      recordSkip("usage", index, "duplicate_source_usage_id", `Usage id ${id} appears earlier in the source`, id, preview);
+      recordSkip(
+        "usage",
+        index,
+        "duplicate_source_usage_id",
+        `Usage id ${id} appears earlier in the source`,
+        id,
+        preview
+      );
       return;
     }
     seenIds.add(id);
 
     if (snapshot.usageIds.has(id)) {
-      recordSkip("usage", index, "existing_target_usage_id", `Usage id ${id} already exists in the target`, id, preview);
+      recordSkip(
+        "usage",
+        index,
+        "existing_target_usage_id",
+        `Usage id ${id} already exists in the target`,
+        id,
+        preview
+      );
       return;
     }
 
@@ -426,10 +442,7 @@ function classifyUsageRows(
   return { importableRecords, preview };
 }
 
-function classifyPaymentRows(
-  rows: unknown[],
-  snapshot: TargetSnapshot
-): TableClassification {
+function classifyPaymentRows(rows: unknown[], snapshot: TargetSnapshot): TableClassification {
   const preview: LegacyMigrationPreviewTable = {
     total: rows.length,
     importable: 0,
@@ -448,7 +461,10 @@ function classifyPaymentRows(
     const parsed = paymentAttemptSchema.safeParse(row);
     if (!parsed.success) {
       const rawId =
-        row && typeof row === "object" && "id" in row && typeof (row as { id: unknown }).id === "string"
+        row &&
+        typeof row === "object" &&
+        "id" in row &&
+        typeof (row as { id: unknown }).id === "string"
           ? (row as { id: string }).id
           : undefined;
       recordSkip(
@@ -464,13 +480,27 @@ function classifyPaymentRows(
 
     const id = parsed.data.id;
     if (seenIds.has(id)) {
-      recordSkip("payments", index, "duplicate_source_payment_id", `Payment id ${id} appears earlier in the source`, id, preview);
+      recordSkip(
+        "payments",
+        index,
+        "duplicate_source_payment_id",
+        `Payment id ${id} appears earlier in the source`,
+        id,
+        preview
+      );
       return;
     }
     seenIds.add(id);
 
     if (snapshot.paymentIds.has(id)) {
-      recordSkip("payments", index, "existing_target_payment_id", `Payment id ${id} already exists in the target`, id, preview);
+      recordSkip(
+        "payments",
+        index,
+        "existing_target_payment_id",
+        `Payment id ${id} already exists in the target`,
+        id,
+        preview
+      );
       return;
     }
 
@@ -689,9 +719,7 @@ function formatPreviewTable(name: string, table: LegacyMigrationPreviewTable): s
   }
   for (const example of table.examples) {
     const idPart = example.id ? ` id=${example.id}` : "";
-    lines.push(
-      `  example[${example.index}]${idPart} ${example.reasonCode}: ${example.detail}`
-    );
+    lines.push(`  example[${example.index}]${idPart} ${example.reasonCode}: ${example.detail}`);
   }
   if (table.examplesTruncated) {
     lines.push(`  examples truncated at ${MAX_MIGRATION_PREVIEW_EXAMPLES}`);

@@ -198,8 +198,6 @@ Verified-but-unsettled, failed and demo attempts are reported in `nonSettledCoun
 
 The same aggregate is available from both storage backends through `StorageRepository.getDailySettledSpend({ from?, to?, maxDays? })`. Windows are capped at `maxDays` (default 366) and keep the most recent days.
 
-
-
 **Note:** Full payer addresses and raw payment payloads are never exposed, even in this endpoint.
 
 ### Payment failure breakdown (`paymentFailures`)

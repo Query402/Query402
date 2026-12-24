@@ -16,11 +16,11 @@ checked first (at most 64 KiB and 20 options; each option needs `scheme`, `netwo
 A fixture that fails is reported as **invalid**, naming the field and never its value, which is kept
 apart from a valid pair that **differs**.
 
-| Exit code | Meaning |
-|---|---|
-| 0 | The challenges are equivalent |
-| 1 | Both are valid and they differ |
-| 2 | An input is invalid (or the arguments are) |
+| Exit code | Meaning                                    |
+| --------- | ------------------------------------------ |
+| 0         | The challenges are equivalent              |
+| 1         | Both are valid and they differ             |
+| 2         | An input is invalid (or the arguments are) |
 
 ## How options are compared
 

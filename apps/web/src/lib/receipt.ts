@@ -206,11 +206,7 @@ export type PaymentEvidenceGate = {
 };
 
 export type PaymentEvidenceObservationStatus =
-  | "available"
-  | "missing"
-  | "conflict"
-  | "stale"
-  | "unknown";
+  "available" | "missing" | "conflict" | "stale" | "unknown";
 
 export interface PaymentEvidenceObservation {
   id: string;
