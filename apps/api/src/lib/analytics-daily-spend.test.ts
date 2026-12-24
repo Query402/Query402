@@ -1,9 +1,6 @@
 import { afterEach, describe, expect, it } from "vitest";
 import type { PaymentAttempt, UsageEvent } from "@query402/shared";
-import {
-  buildDailySettledSpendByNetwork,
-  usdToMicroUsd
-} from "./analytics-daily-spend.js";
+import { buildDailySettledSpendByNetwork, usdToMicroUsd } from "./analytics-daily-spend.js";
 import { getDetailedAnalytics } from "./analytics-service.js";
 import { createInMemoryStorageRepository } from "./storage/memory.js";
 import { createSqliteStorageRepository } from "./storage/sqlite/repository.js";
@@ -92,8 +89,18 @@ describe("buildDailySettledSpendByNetwork", () => {
 
   it("keeps verified, failed and demo counts out of settled spend", () => {
     const aggregate = buildDailySettledSpendByNetwork([
-      payment({ id: "pay_settled", transactionHash: "tx_settled", status: "settled", amountUsd: 0.01 }),
-      payment({ id: "pay_verified", transactionHash: "tx_verified", status: "verified", amountUsd: 0.02 }),
+      payment({
+        id: "pay_settled",
+        transactionHash: "tx_settled",
+        status: "settled",
+        amountUsd: 0.01
+      }),
+      payment({
+        id: "pay_verified",
+        transactionHash: "tx_verified",
+        status: "verified",
+        amountUsd: 0.02
+      }),
       payment({ id: "pay_failed", status: "failed", amountUsd: 0.03 }),
       payment({ id: "pay_demo", status: "demo-paid", amountUsd: 0.04 })
     ]);
@@ -115,9 +122,24 @@ describe("buildDailySettledSpendByNetwork", () => {
 
   it("groups tested networks in separate buckets per day", () => {
     const aggregate = buildDailySettledSpendByNetwork([
-      payment({ id: "pay_test", transactionHash: "tx_1", network: "stellar:testnet", amountUsd: 0.01 }),
-      payment({ id: "pay_pub", transactionHash: "tx_2", network: "stellar:pubnet", amountUsd: 0.02 }),
-      payment({ id: "pay_test2", transactionHash: "tx_3", network: "stellar:testnet", amountUsd: 0.03 })
+      payment({
+        id: "pay_test",
+        transactionHash: "tx_1",
+        network: "stellar:testnet",
+        amountUsd: 0.01
+      }),
+      payment({
+        id: "pay_pub",
+        transactionHash: "tx_2",
+        network: "stellar:pubnet",
+        amountUsd: 0.02
+      }),
+      payment({
+        id: "pay_test2",
+        transactionHash: "tx_3",
+        network: "stellar:testnet",
+        amountUsd: 0.03
+      })
     ]);
 
     expect(aggregate.days[0].networks).toEqual([
@@ -128,7 +150,9 @@ describe("buildDailySettledSpendByNetwork", () => {
 
   it("emits explicit zero buckets for days without activity inside a range", () => {
     const aggregate = buildDailySettledSpendByNetwork(
-      [payment({ id: "pay_mid", transactionHash: "tx_mid", createdAt: "2026-12-21T09:15:00.000Z" })],
+      [
+        payment({ id: "pay_mid", transactionHash: "tx_mid", createdAt: "2026-12-21T09:15:00.000Z" })
+      ],
       { from: "2026-12-20", to: "2026-12-22" }
     );
 
@@ -182,9 +206,9 @@ describe("buildDailySettledSpendByNetwork", () => {
   });
 
   it("rejects invalid explicit day arguments and reversed ranges", () => {
-    expect(() =>
-      buildDailySettledSpendByNetwork([], { from: "2026-13-01" })
-    ).toThrow(/valid UTC day/);
+    expect(() => buildDailySettledSpendByNetwork([], { from: "2026-13-01" })).toThrow(
+      /valid UTC day/
+    );
     expect(() =>
       buildDailySettledSpendByNetwork([], { from: "2026-12-22", to: "2026-12-21" })
     ).toThrow(/on or after/);

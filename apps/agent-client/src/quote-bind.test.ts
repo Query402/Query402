@@ -204,6 +204,7 @@ describe("fetchWithQuoteBoundPayment / runPaidQuery quote binding", () => {
       }
     );
 
+    expect(calls).toBe(2); // One challenge and one payment-bearing request.
     expect(sign).toHaveBeenCalledTimes(1);
     expect(result.status).toBe(200);
     expect(result.ok).toBe(true);

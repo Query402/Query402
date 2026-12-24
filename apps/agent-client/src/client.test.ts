@@ -207,6 +207,7 @@ describe("runPaidQuery progress observer", () => {
   afterEach(() => {
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
+    vi.unstubAllEnvs();
     if (ORIGINAL_MAX_PRICE_USD === undefined) delete process.env.X402_MAX_PRICE_USD;
     else process.env.X402_MAX_PRICE_USD = ORIGINAL_MAX_PRICE_USD;
   });
@@ -282,31 +283,18 @@ describe("runPaidQuery progress observer", () => {
   it("reports quote mismatch as a failed challenge stage without constructing a wallet", async () => {
     process.env.DEMO_MODE = "false";
     process.env.X402_MAX_PRICE_USD = "0.05";
+    vi.stubEnv("STELLAR_NETWORK", NETWORK);
+    vi.stubEnv("X402_ASSET", ASSET);
     vi.resetModules();
     const observer = vi.fn();
-    const challenge = {
-      x402Version: 2,
-      resource: {
-        url: "http://localhost:3001/x402/search?provider=search.basic",
-        description: "search",
-        mimeType: "application/json"
-      },
-      accepts: [
-        {
-          scheme: "exact",
-          network: "stellar:testnet",
-          asset: "USDC",
-          amount: "1000000",
-          payTo: "GBBB",
-          maxTimeoutSeconds: 60
-        }
-      ]
-    };
+    const challenge = buildPaymentRequired();
+    // Stellar uses seven decimal places. This exceeds the configured $0.05 cap.
+    challenge.accepts[0]!.amount = convertToTokenAmount("0.1000000");
     const response = new Response(JSON.stringify({ error: "Payment Required" }), {
       status: 402,
       headers: {
         "content-type": "application/json",
-        "payment-required": Buffer.from(JSON.stringify(challenge)).toString("base64")
+        "payment-required": encodePaymentRequiredHeader(challenge as never)
       }
     });
     const fetchStub = vi.fn().mockResolvedValue(response);

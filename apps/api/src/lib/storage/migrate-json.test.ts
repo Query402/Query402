@@ -207,7 +207,7 @@ describe("legacy migration preview", () => {
       JSON.stringify({
         usage: [
           fixture.usage[0],
-          minimalUsage("use_new"),
+          minimalUsage("use_new", { paymentId: "pay_new" }),
           minimalUsage("use_new"),
           { id: "use_invalid" }
         ],
@@ -233,7 +233,9 @@ describe("legacy migration preview", () => {
     expect(preview.payments.importable).toBe(2);
 
     const repository = createSqliteStorageRepository(targetPath);
-    expect(await repository.getUsageEvents()).toHaveLength(preview.usage.importable);
+    const usage = await repository.getUsageEvents();
+    expect(usage).toHaveLength(preview.usage.importable);
+    expect(usage.find((row) => row.id === "use_new")?.paymentId).toBe("pay_new");
     expect(await repository.getPaymentAttempts()).toHaveLength(preview.payments.importable);
     repository.close();
 
