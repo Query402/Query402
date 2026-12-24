@@ -36,6 +36,7 @@
     "test:lock-sources": "node --test scripts/check-lock-sources.test.mjs",
     "test:coverage": "npm run test:coverage --workspace @query402/api",
     "migrate:analytics": "npm run migrate:analytics --workspace @query402/api",
+    "reconcile:analytics": "npm run reconcile --workspace @query402/api --",
     "lint": "eslint .",
     "format": "prettier --write .",
     "format:check": "prettier --check .",

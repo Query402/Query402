@@ -5,11 +5,7 @@ type Subscriber = (state: WalletState) => void;
 /** Strip any signing payload from error text so XDR never lands in state/UI. */
 function safeSignErrorMessage(error: unknown, payload: string): string {
   const raw =
-    error instanceof Error
-      ? error.message
-      : typeof error === "string"
-        ? error
-        : "Signing failed";
+    error instanceof Error ? error.message : typeof error === "string" ? error : "Signing failed";
   if (!payload) return raw || "Signing failed";
   return raw.split(payload).join("[redacted]") || "Signing failed";
 }
@@ -20,6 +16,19 @@ export class WalletSessionMachine {
   private subscribers: Set<Subscriber> = new Set();
   private targetNetworkPassphrase?: string;
   private unwatch: (() => void) | null = null;
+  private generation = 0;
+  private watcherVersion = 0;
+  private refreshPromise: Promise<WalletState> | null = null;
+
+  private readonly onVisibilityChange = () => {
+    if (
+      typeof document !== "undefined" &&
+      document.visibilityState === "visible" &&
+      (this.state.status === "connected" || this.state.status === "wrong-network")
+    ) {
+      void this.reconcile(true).catch(() => undefined);
+    }
+  };
 
   constructor(targetNetworkPassphrase?: string) {
     this.targetNetworkPassphrase = targetNetworkPassphrase;
@@ -51,104 +60,177 @@ export class WalletSessionMachine {
     }
   }
 
+  private replaceState(newState: WalletState) {
+    this.state = newState;
+    for (const sub of this.subscribers) {
+      sub(this.state);
+    }
+  }
+
+  private stateForAdapter(adapter: WalletAdapter, newState: WalletState): WalletState {
+    if (
+      newState.status === "connected" &&
+      (!adapter.capabilities.canSignTransaction || !adapter.capabilities.canSignAuthEntry)
+    ) {
+      return {
+        status: "unsupported",
+        error: "Wallet does not support required Stellar x402 signing capabilities"
+      };
+    }
+    return newState;
+  }
+
+  private startWatching(adapter: WalletAdapter) {
+    this.stopWatching();
+    const watcherVersion = this.watcherVersion;
+    this.unwatch = adapter.watchChanges((newState) => {
+      if (this.adapter !== adapter || this.watcherVersion !== watcherVersion) {
+        return;
+      }
+      this.generation += 1;
+      this.replaceState(this.stateForAdapter(adapter, newState));
+    }, this.targetNetworkPassphrase);
+    if (typeof document !== "undefined") {
+      document.addEventListener("visibilitychange", this.onVisibilityChange);
+    }
+  }
+
+  private stopWatching() {
+    this.watcherVersion += 1;
+    this.unwatch?.();
+    this.unwatch = null;
+    if (typeof document !== "undefined") {
+      document.removeEventListener("visibilitychange", this.onVisibilityChange);
+    }
+  }
+
+  private reconcile(showReconnectingState = false): Promise<WalletState> {
+    const adapter = this.adapter;
+    if (!adapter) {
+      return Promise.resolve(this.state);
+    }
+    if (this.refreshPromise) {
+      return this.refreshPromise;
+    }
+
+    const generation = this.generation;
+    if (showReconnectingState) {
+      this.replaceState({ status: "reconnecting" });
+    }
+
+    const refreshPromise = adapter
+      .checkState(this.targetNetworkPassphrase)
+      .then((newState) => {
+        if (this.adapter !== adapter || this.generation !== generation) {
+          return this.state;
+        }
+        const freshState = this.stateForAdapter(adapter, newState);
+        this.replaceState(freshState);
+        return freshState;
+      })
+      .catch((error: unknown) => {
+        if (this.adapter === adapter && this.generation === generation) {
+          this.replaceState({
+            status: "disconnected",
+            error: error instanceof Error ? error.message : "Wallet refresh failed"
+          });
+        }
+        throw error;
+      })
+      .finally(() => {
+        if (this.refreshPromise === refreshPromise) {
+          this.refreshPromise = null;
+        }
+      });
+    this.refreshPromise = refreshPromise;
+    return refreshPromise;
+  }
+
   setAdapter(adapter: WalletAdapter) {
-    this.disconnect(); // cleanup old adapter
+    const previousAdapter = this.adapter;
+    this.generation += 1;
+    this.refreshPromise = null;
+    this.stopWatching();
     this.adapter = adapter;
+    this.replaceState({ status: "disconnected" });
+    if (previousAdapter && previousAdapter !== adapter) {
+      void previousAdapter.disconnect().catch((error: unknown) => {
+        if (this.adapter === adapter) {
+          this.setState({
+            error: error instanceof Error ? error.message : "Wallet cleanup failed"
+          });
+        }
+      });
+    }
 
     // Test capabilities early if needed, though they are static on the adapter
     if (!adapter.capabilities.canSignTransaction || !adapter.capabilities.canSignAuthEntry) {
-      this.setState({
+      this.replaceState({
         status: "unsupported",
         error: "Wallet does not support required Stellar x402 signing capabilities"
       });
       return;
     }
 
-    this.unwatch = adapter.watchChanges((newState) => {
-      // Re-evaluate supported capabilities when state changes if needed
-      if (
-        newState.status === "connected" &&
-        (!adapter.capabilities.canSignTransaction || !adapter.capabilities.canSignAuthEntry)
-      ) {
-        this.setState({
-          status: "unsupported",
-          error: "Wallet does not support required Stellar x402 signing capabilities"
-        });
-        return;
-      }
-      this.setState(newState);
-    }, this.targetNetworkPassphrase);
+    this.startWatching(adapter);
 
     // Initial check
-    adapter.checkState(this.targetNetworkPassphrase).then((newState) => {
-      if (
-        newState.status === "connected" &&
-        (!adapter.capabilities.canSignTransaction || !adapter.capabilities.canSignAuthEntry)
-      ) {
-        this.setState({
-          status: "unsupported",
-          error: "Wallet does not support required Stellar x402 signing capabilities"
-        });
-        return;
-      }
-      this.setState(newState);
-    });
+    void this.reconcile().catch(() => undefined);
   }
 
   async connect() {
     if (!this.adapter) throw new Error("No adapter set");
     if (this.state.status === "connecting" || this.state.status === "signing") return;
 
-    this.setState({ status: "connecting", error: undefined });
+    const adapter = this.adapter;
+    const generation = ++this.generation;
+    this.refreshPromise = null;
+    this.stopWatching();
+    this.replaceState({ status: "connecting" });
 
     try {
-      const result = await this.adapter.connect(this.targetNetworkPassphrase);
-
-      if (
-        result.status === "connected" &&
-        (!this.adapter.capabilities.canSignTransaction ||
-          !this.adapter.capabilities.canSignAuthEntry)
-      ) {
-        this.setState({
-          status: "unsupported",
-          error: "Wallet does not support required Stellar x402 signing capabilities"
-        });
-        return;
+      const result = await adapter.connect(this.targetNetworkPassphrase);
+      if (this.adapter === adapter && this.generation === generation) {
+        const connectedState = this.stateForAdapter(adapter, result);
+        this.replaceState(connectedState);
+        if (connectedState.status === "connected" || connectedState.status === "wrong-network") {
+          this.startWatching(adapter);
+        }
       }
-
-      this.setState(result);
-    } catch (e: any) {
-      this.setState({ status: "disconnected", error: e.message });
+    } catch (error: unknown) {
+      if (this.adapter === adapter && this.generation === generation) {
+        this.replaceState({
+          status: "disconnected",
+          error: error instanceof Error ? error.message : "Wallet connection failed"
+        });
+      }
     }
   }
 
   async disconnect() {
-    if (this.unwatch) {
-      this.unwatch();
-      this.unwatch = null;
-    }
-    if (this.adapter) {
-      await this.adapter.disconnect();
-    }
-    this.setState({
-      status: "disconnected",
-      address: undefined,
-      network: undefined,
-      error: undefined
-    });
+    const adapter = this.adapter;
+    this.generation += 1;
+    this.refreshPromise = null;
+    this.stopWatching();
+    this.replaceState({ status: "disconnected" });
+    await adapter?.disconnect();
   }
 
   /**
    * Re-read wallet network and refuse signing unless it matches the API config.
    * Call immediately before opening a Freighter signature request.
    */
-  private async assertNetworkMatchesApiConfig(opts?: {
-    networkPassphrase?: string;
-  }): Promise<void> {
-    if (!this.adapter) throw new Error("No adapter set");
+  private async assertNetworkMatchesApiConfig(
+    opts?: {
+      networkPassphrase?: string;
+    },
+    expectedAddress?: string
+  ): Promise<void> {
+    const adapter = this.adapter;
+    if (!adapter) throw new Error("No adapter set");
+    const generation = this.generation;
 
-    const expected =
-      this.targetNetworkPassphrase ?? opts?.networkPassphrase;
+    const expected = this.targetNetworkPassphrase ?? opts?.networkPassphrase;
 
     if (
       opts?.networkPassphrase &&
@@ -166,8 +248,14 @@ export class WalletSessionMachine {
     }
 
     // Fresh check — covers a network switch between click and sign.
-    const fresh = await this.adapter.checkState(this.targetNetworkPassphrase);
-    this.setState(fresh);
+    const fresh = await this.reconcile();
+    if (
+      this.adapter !== adapter ||
+      this.generation !== generation ||
+      fresh.status !== this.state.status
+    ) {
+      throw new Error("Wallet connection changed during refresh");
+    }
 
     if (fresh.status === "wrong-network") {
       throw new Error(fresh.error ?? "Wallet is on the wrong network");
@@ -175,6 +263,10 @@ export class WalletSessionMachine {
 
     if (fresh.status !== "connected") {
       throw new Error(fresh.error ?? "Wallet not connected");
+    }
+
+    if (expectedAddress && fresh.address !== expectedAddress) {
+      throw new Error("Wallet account changed during refresh");
     }
 
     if (expected && fresh.network && fresh.network !== expected) {
@@ -190,11 +282,22 @@ export class WalletSessionMachine {
   }
 
   async signTransaction(xdr: string, opts?: { networkPassphrase?: string }) {
-    if (!this.adapter) throw new Error("No adapter set");
+    const adapter = this.adapter;
+    if (!adapter) throw new Error("No adapter set");
+    const expectedAddress = this.state.status === "connected" ? this.state.address : undefined;
+    if (!expectedAddress) throw new Error("Wallet not connected");
 
-    await this.assertNetworkMatchesApiConfig(opts);
+    await this.assertNetworkMatchesApiConfig(opts, expectedAddress);
+    if (
+      this.adapter !== adapter ||
+      this.state.status !== "connected" ||
+      this.state.address !== expectedAddress
+    ) {
+      throw new Error("Wallet not connected");
+    }
 
     const prevState: WalletStatus = "connected";
+    const generation = this.generation;
     this.setState({ status: "signing", error: undefined });
 
     try {
@@ -202,23 +305,40 @@ export class WalletSessionMachine {
         ...opts,
         networkPassphrase: opts?.networkPassphrase ?? this.targetNetworkPassphrase
       };
-      const result = await this.adapter.signTransaction(xdr, signOpts);
+      const result = await adapter.signTransaction(xdr, signOpts);
+      if (this.adapter !== adapter || this.generation !== generation ||
+          this.state.address !== expectedAddress || result.signerAddress !== expectedAddress) {
+        throw new Error("Wallet account or network changed while signing");
+      }
       this.setState({ status: prevState });
       return result;
     } catch (e: unknown) {
       const message = safeSignErrorMessage(e, xdr);
       const isReject = message.toLowerCase().includes("reject");
-      this.setState({ status: isReject ? "rejected" : prevState, error: message });
+      if (this.adapter === adapter && this.generation === generation) {
+        this.setState({ status: isReject ? "rejected" : prevState, error: message });
+      }
       throw new Error(message);
     }
   }
 
   async signAuthEntry(xdr: string, opts?: { networkPassphrase?: string }) {
-    if (!this.adapter) throw new Error("No adapter set");
+    const adapter = this.adapter;
+    if (!adapter) throw new Error("No adapter set");
+    const expectedAddress = this.state.status === "connected" ? this.state.address : undefined;
+    if (!expectedAddress) throw new Error("Wallet not connected");
 
-    await this.assertNetworkMatchesApiConfig(opts);
+    await this.assertNetworkMatchesApiConfig(opts, expectedAddress);
+    if (
+      this.adapter !== adapter ||
+      this.state.status !== "connected" ||
+      this.state.address !== expectedAddress
+    ) {
+      throw new Error("Wallet not connected");
+    }
 
     const prevState: WalletStatus = "connected";
+    const generation = this.generation;
     this.setState({ status: "signing", error: undefined });
 
     try {
@@ -226,13 +346,19 @@ export class WalletSessionMachine {
         ...opts,
         networkPassphrase: opts?.networkPassphrase ?? this.targetNetworkPassphrase
       };
-      const result = await this.adapter.signAuthEntry(xdr, signOpts);
+      const result = await adapter.signAuthEntry(xdr, signOpts);
+      if (this.adapter !== adapter || this.generation !== generation ||
+          this.state.address !== expectedAddress || result.signerAddress !== expectedAddress) {
+        throw new Error("Wallet account or network changed while signing");
+      }
       this.setState({ status: prevState });
       return result;
     } catch (e: unknown) {
       const message = safeSignErrorMessage(e, xdr);
       const isReject = message.toLowerCase().includes("reject");
-      this.setState({ status: isReject ? "rejected" : prevState, error: message });
+      if (this.adapter === adapter && this.generation === generation) {
+        this.setState({ status: isReject ? "rejected" : prevState, error: message });
+      }
       throw new Error(message);
     }
   }

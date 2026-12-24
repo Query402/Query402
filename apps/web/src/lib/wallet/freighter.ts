@@ -1,12 +1,14 @@
 import {
   isConnected,
+  isAllowed,
+  getAddress,
   getNetworkDetails,
   requestAccess,
   signTransaction,
   signAuthEntry,
   WatchWalletChanges
 } from "@stellar/freighter-api";
-import { WalletAdapter, WalletState, WalletStatus } from "./types.js";
+import { WalletAdapter, WalletState } from "./types.js";
 
 export class FreighterAdapter implements WalletAdapter {
   id = "freighter";
@@ -32,18 +34,26 @@ export class FreighterAdapter implements WalletAdapter {
   async checkState(targetNetworkPassphrase?: string): Promise<WalletState> {
     try {
       const connectedRes = await isConnected();
+      if (connectedRes.error) {
+        return { status: "disconnected", error: String(connectedRes.error) };
+      }
       if (!connectedRes.isConnected) {
         return { status: "disconnected" };
       }
 
-      const accessRes = await requestAccess();
+      const allowedRes = await isAllowed();
+      if (allowedRes.error) {
+        return { status: "disconnected", error: String(allowedRes.error) };
+      }
+      if (!allowedRes.isAllowed) {
+        return { status: "disconnected" };
+      }
+
+      const accessRes = await getAddress();
       if (accessRes.error || !accessRes.address) {
-        if (this.isUserRejection(accessRes.error)) {
-          return { status: "rejected", error: "User rejected connection" };
-        }
         return {
           status: "disconnected",
-          error: accessRes.error ? String(accessRes.error) : "Access denied"
+          error: accessRes.error ? String(accessRes.error) : "Wallet account unavailable"
         };
       }
 
@@ -66,17 +76,29 @@ export class FreighterAdapter implements WalletAdapter {
         address: accessRes.address,
         network: networkRes.networkPassphrase
       };
-    } catch (e: any) {
+    } catch (e: unknown) {
       if (this.isUserRejection(e)) {
         return { status: "rejected", error: "User rejected connection" };
       }
-      return { status: "disconnected", error: e.message };
+      return {
+        status: "disconnected",
+        error: e instanceof Error ? e.message : "Wallet state check failed"
+      };
     }
   }
 
   async connect(targetNetworkPassphrase?: string): Promise<WalletState> {
     this.currentTargetPassphrase = targetNetworkPassphrase;
-    // initial request for access triggers connection prompt
+    const accessRes = await requestAccess();
+    if (accessRes.error || !accessRes.address) {
+      if (this.isUserRejection(accessRes.error)) {
+        return { status: "rejected", error: "User rejected connection" };
+      }
+      return {
+        status: "disconnected",
+        error: accessRes.error ? String(accessRes.error) : "Access denied"
+      };
+    }
     return this.checkState(targetNetworkPassphrase);
   }
 
@@ -149,7 +171,7 @@ export class FreighterAdapter implements WalletAdapter {
       callback(state);
     };
 
-    this.watcher.watch((params) => {
+    this.watcher.watch((_params) => {
       // Trigger full check on any change to correctly transition states
       fetchFullState().catch(() => {});
     });

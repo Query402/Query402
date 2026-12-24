@@ -4,7 +4,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import React from "react";
 import PaymentEvidenceBanner, { getPaymentEvidenceInfo } from "./PaymentEvidenceBanner.js";
 import type { PaidQueryResponse } from "../types.js";
-import { buildReceipt } from "../lib/receipt.js";
+import { buildPaymentEvidenceTimeline, buildReceipt } from "../lib/receipt.js";
 import type { Query402Receipt } from "@query402/shared";
 
 const NOW = Date.parse("2026-06-30T12:05:00.000Z");
@@ -244,5 +244,43 @@ describe("PaymentEvidenceBanner - receipt + freshness gate", () => {
     );
 
     assert.match(html, /Payment Settled/);
+  });
+});
+
+describe("payment evidence timeline", () => {
+  test("renders ordered observations inside the banner", () => {
+    const html = renderToStaticMarkup(
+      React.createElement(PaymentEvidenceBanner, {
+        payment: settledPayment(),
+        receipt: freshReceipt({ resultTimestamp: "2026-06-30T12:03:00.000Z" }),
+        now: NOW
+      })
+    );
+
+    assert.match(html, /aria-label="Payment evidence timeline"/);
+    assert.ok(html.indexOf("Result produced") < html.indexOf("Receipt generated"));
+    assert.match(html, /Known payment status: settled/);
+  });
+
+  test("labels missing times and an unknown payment status", () => {
+    const receipt = freshReceipt({ resultTimestamp: "" });
+    receipt.payment.status = null;
+    const timeline = buildPaymentEvidenceTimeline(receipt, NOW);
+
+    assert.equal(timeline.find((entry) => entry.id === "result-produced")?.status, "missing");
+    assert.equal(timeline.at(-1)?.id, "result-produced");
+    assert.equal(timeline.find((entry) => entry.id === "payment-status")?.status, "unknown");
+  });
+
+  test("flags a receipt generated before its result", () => {
+    const timeline = buildPaymentEvidenceTimeline(
+      freshReceipt({
+        generatedAt: "2026-06-30T12:03:00.000Z",
+        resultTimestamp: "2026-06-30T12:04:00.000Z"
+      }),
+      NOW
+    );
+
+    assert.equal(timeline.find((entry) => entry.id === "chronology-conflict")?.status, "conflict");
   });
 });
