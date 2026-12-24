@@ -5,6 +5,22 @@ import { createSqliteStorageRepository } from "./sqlite/repository.js";
 import { closeAnalyticsDb } from "./sqlite/store.js";
 
 export type { StorageRepository } from "./types.js";
+export {
+  DEFAULT_RETENTION_BATCH_SIZE,
+  DEFAULT_RETENTION_DAYS,
+  DEFAULT_RETENTION_JOB_NAME,
+  MAX_RETENTION_BATCH_SIZE,
+  formatRetentionReport,
+  normalizeRetentionOptions
+} from "./retention.js";
+export type {
+  AnalyticsRetentionCheckpoint,
+  AnalyticsRetentionOptions,
+  AnalyticsRetentionResult,
+  RetentionBatchProgress,
+  RetentionCursor,
+  UsageRetentionRollup
+} from "./retention.js";
 export { createInMemoryStorageRepository } from "./memory.js";
 export { createSqliteStorageRepository } from "./sqlite/repository.js";
 export { resolveApiDataPath } from "./paths.js";

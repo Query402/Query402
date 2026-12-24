@@ -21,6 +21,7 @@
     "check:fallback": "tsx src/providers/fallback-check.ts",
     "migrate:analytics": "tsx src/scripts/migrate-db-json.ts",
     "reconcile": "tsx src/commands/reconcile.ts",
+    "retention": "tsx src/commands/retention.ts",
     "precompare:catalog": "npm --prefix ../../packages/shared run build",
     "compare:catalog": "tsx src/scripts/compare-catalog.ts",
     "lint": "eslint src",

@@ -101,5 +101,29 @@ ALTER TABLE usage_events ADD COLUMN price_outlier_reason TEXT;
 ALTER TABLE usage_events ADD COLUMN payment_id TEXT;
 CREATE INDEX IF NOT EXISTS idx_usage_events_payment_id ON usage_events (payment_id);
 `
+  },
+  {
+    version: 6,
+    sql: `
+CREATE TABLE IF NOT EXISTS analytics_retention_checkpoints (
+  job_name TEXT PRIMARY KEY,
+  cutoff_iso TEXT NOT NULL,
+  cursor_created_at TEXT,
+  cursor_id TEXT,
+  pruned_rows INTEGER NOT NULL DEFAULT 0,
+  batches_completed INTEGER NOT NULL DEFAULT 0,
+  completed INTEGER NOT NULL DEFAULT 0,
+  updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS analytics_retention_rollups (
+  id INTEGER PRIMARY KEY CHECK (id = 1),
+  rollup_json TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_usage_events_retention_order
+  ON usage_events (created_at ASC, id ASC);
+`
   }
 ];

@@ -8,6 +8,19 @@ import type {
 import { buildDailySettledSpendByNetwork } from "../analytics-daily-spend.js";
 import { MAX_PAYMENT_ATTEMPTS, MAX_USAGE_EVENTS } from "./constants.js";
 import { buildReconciliationReport } from "./reconcile.js";
+import {
+  accumulateUsageIntoRollup,
+  buildPreservedPaymentAttemptFromUsage,
+  createEmptyRetentionRollup,
+  DEFAULT_RETENTION_JOB_NAME,
+  mergeRetentionRollupIntoSummary,
+  normalizeRetentionOptions,
+  resolveResumeCursor,
+  type AnalyticsRetentionCheckpoint,
+  type AnalyticsRetentionOptions,
+  type AnalyticsRetentionResult,
+  type UsageRetentionRollup
+} from "./retention.js";
 import { buildAnalyticsSummary } from "./serialization.js";
 import type {
   AnalyticsQueryOptions,
@@ -71,6 +84,8 @@ export class InMemoryStorageRepository implements StorageRepository {
     string,
     { requestHash: string; responseJson: string; statusCode: number; expiresAt: string }
   >();
+  private retentionCheckpoints = new Map<string, AnalyticsRetentionCheckpoint>();
+  private retentionRollup: UsageRetentionRollup = createEmptyRetentionRollup();
   private writeChain: Promise<void> = Promise.resolve();
 
   isAvailable(): boolean {
@@ -81,6 +96,8 @@ export class InMemoryStorageRepository implements StorageRepository {
     this.usage = [];
     this.payments = [];
     this.idempotency.clear();
+    this.retentionCheckpoints.clear();
+    this.retentionRollup = createEmptyRetentionRollup();
   }
 
   private enqueue<T>(operation: () => T | Promise<T>): Promise<T> {
@@ -156,7 +173,8 @@ export class InMemoryStorageRepository implements StorageRepository {
   }
 
   async getAnalyticsSummary(options?: AnalyticsQueryOptions): Promise<AnalyticsSummary> {
-    return buildAnalyticsSummary(this.usage, this.payments, options);
+    const base = buildAnalyticsSummary(this.usage, this.payments, options);
+    return mergeRetentionRollupIntoSummary(base, this.retentionRollup);
   }
 
   async getDailySettledSpend(
@@ -175,6 +193,159 @@ export class InMemoryStorageRepository implements StorageRepository {
       paymentAttempts: this.payments,
       options
     });
+  }
+
+  async getRetentionCheckpoint(
+    jobName = DEFAULT_RETENTION_JOB_NAME
+  ): Promise<AnalyticsRetentionCheckpoint | null> {
+    const existing = this.retentionCheckpoints.get(jobName);
+    return existing
+      ? { ...existing, cursor: existing.cursor ? { ...existing.cursor } : null }
+      : null;
+  }
+
+  async runAnalyticsRetention(
+    options: AnalyticsRetentionOptions = {}
+  ): Promise<AnalyticsRetentionResult> {
+    const cfg = normalizeRetentionOptions(options);
+    const existing = this.retentionCheckpoints.get(cfg.jobName) ?? null;
+    const resumedFromCursor = resolveResumeCursor(existing, cfg.cutoffIso);
+    let cursor = resumedFromCursor;
+    let totalPruned =
+      existing && !existing.completed && existing.cutoffIso === cfg.cutoffIso
+        ? existing.prunedRows
+        : 0;
+    let batchesCompleted =
+      existing && !existing.completed && existing.cutoffIso === cfg.cutoffIso
+        ? existing.batchesCompleted
+        : 0;
+    let prunedThisRun = 0;
+    let preservedThisRun = 0;
+    let batchesRun = 0;
+
+    while (cfg.maxBatches === null || batchesRun < cfg.maxBatches) {
+      const batchResult = await this.enqueue(() => {
+        const candidates = [...this.usage]
+          .filter((u) => {
+            if (u.createdAt >= cfg.cutoffIso) return false;
+            if (!cursor) return true;
+            return (
+              u.createdAt > cursor.createdAt ||
+              (u.createdAt === cursor.createdAt && u.id > cursor.id)
+            );
+          })
+          .sort((a, b) =>
+            a.createdAt !== b.createdAt
+              ? a.createdAt < b.createdAt
+                ? -1
+                : 1
+              : a.id < b.id
+                ? -1
+                : a.id > b.id
+                  ? 1
+                  : 0
+          );
+
+        const batch = candidates.slice(0, cfg.batchSize);
+        if (batch.length === 0) {
+          const doneCheckpoint: AnalyticsRetentionCheckpoint = {
+            jobName: cfg.jobName,
+            cutoffIso: cfg.cutoffIso,
+            cursor: null,
+            prunedRows: totalPruned,
+            batchesCompleted,
+            completed: true,
+            updatedAt: new Date().toISOString()
+          };
+          this.retentionCheckpoints.set(cfg.jobName, doneCheckpoint);
+          return { batch, preserved: 0, checkpoint: doneCheckpoint, remaining: 0 };
+        }
+
+        let preserved = 0;
+        for (const u of batch) {
+          const hasLinked =
+            (u.paymentId && this.payments.some((p) => p.id === u.paymentId)) ||
+            (u.paymentTxHash && this.payments.some((p) => p.transactionHash === u.paymentTxHash));
+          if (!hasLinked) {
+            const synth = buildPreservedPaymentAttemptFromUsage(u);
+            if (synth) {
+              this.payments.unshift(synth);
+              preserved += 1;
+            }
+          }
+        }
+
+        this.retentionRollup = accumulateUsageIntoRollup(this.retentionRollup, batch);
+        const batchIds = new Set(batch.map((u) => u.id));
+        this.usage = this.usage.filter((u) => !batchIds.has(u.id));
+
+        const last = batch[batch.length - 1]!;
+        cursor = { createdAt: last.createdAt, id: last.id };
+        totalPruned += batch.length;
+        batchesCompleted += 1;
+        const remaining = candidates.length - batch.length;
+        const completed = remaining === 0;
+        const checkpoint: AnalyticsRetentionCheckpoint = {
+          jobName: cfg.jobName,
+          cutoffIso: cfg.cutoffIso,
+          cursor: completed ? null : cursor,
+          prunedRows: totalPruned,
+          batchesCompleted,
+          completed,
+          updatedAt: new Date().toISOString()
+        };
+        this.retentionCheckpoints.set(cfg.jobName, checkpoint);
+        return { batch, preserved, checkpoint, remaining };
+      });
+
+      if (batchResult.batch.length === 0) {
+        return {
+          jobName: cfg.jobName,
+          cutoffIso: cfg.cutoffIso,
+          batchSize: cfg.batchSize,
+          batchesRun,
+          prunedCount: prunedThisRun,
+          preservedEvidenceCount: preservedThisRun,
+          remainingExpiredCount: 0,
+          resumedFromCursor,
+          checkpoint: batchResult.checkpoint,
+          completed: true
+        };
+      }
+
+      batchesRun += 1;
+      prunedThisRun += batchResult.batch.length;
+      preservedThisRun += batchResult.preserved;
+
+      if (options.onBatchComplete) {
+        await options.onBatchComplete({
+          batchNumber: batchesRun,
+          batchPrunedCount: batchResult.batch.length,
+          totalPrunedCount: prunedThisRun,
+          preservedEvidenceCount: preservedThisRun,
+          checkpoint: batchResult.checkpoint
+        });
+      }
+
+      if (batchResult.checkpoint.completed) {
+        break;
+      }
+    }
+
+    const finalCheckpoint = (await this.getRetentionCheckpoint(cfg.jobName))!;
+    const remainingExpiredCount = this.usage.filter((u) => u.createdAt < cfg.cutoffIso).length;
+    return {
+      jobName: cfg.jobName,
+      cutoffIso: cfg.cutoffIso,
+      batchSize: cfg.batchSize,
+      batchesRun,
+      prunedCount: prunedThisRun,
+      preservedEvidenceCount: preservedThisRun,
+      remainingExpiredCount,
+      resumedFromCursor,
+      checkpoint: finalCheckpoint,
+      completed: remainingExpiredCount === 0
+    };
   }
 
   private purgeExpiredIdempotency(key: string): void {

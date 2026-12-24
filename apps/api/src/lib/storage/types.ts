@@ -6,6 +6,11 @@ import type {
   SettlementDigest
 } from "@query402/shared";
 import type { DailySettledSpendOptions } from "../analytics-daily-spend.js";
+import type {
+  AnalyticsRetentionCheckpoint,
+  AnalyticsRetentionOptions,
+  AnalyticsRetentionResult
+} from "./retention.js";
 
 export interface PaginationOptions {
   limit?: number;
@@ -114,6 +119,11 @@ export interface StorageRepository {
   getSettlementDigest(): Promise<SettlementDigest>;
   /** Read-only usage/payment reconciliation diagnostic. */
   getReconciliationReport(options?: ReconciliationOptions): Promise<ReconciliationReport>;
+
+  /** Prune expired usage rows in bounded resumable batches while preserving settlement evidence and aggregate totals. */
+  runAnalyticsRetention(options?: AnalyticsRetentionOptions): Promise<AnalyticsRetentionResult>;
+  /** Inspect the latest persisted retention checkpoint for a logical job name. */
+  getRetentionCheckpoint(jobName?: string): Promise<AnalyticsRetentionCheckpoint | null>;
 
   acquireIdempotencyLock(
     key: string,

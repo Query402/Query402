@@ -22,6 +22,11 @@ import type {
   ReconciliationReport,
   UsagePaginationOptions
 } from "./storage/types.js";
+import type {
+  AnalyticsRetentionCheckpoint,
+  AnalyticsRetentionOptions,
+  AnalyticsRetentionResult
+} from "./storage/retention.js";
 import { getStorageRepository } from "./storage/index.js";
 import {
   getPublicAnalytics,
@@ -189,6 +194,18 @@ export async function getReconciliationReport(
 
 export async function getDailySettledSpend(options?: DailySettledSpendQueryOptions) {
   return getStorageRepository().getDailySettledSpend(options);
+}
+
+export async function runAnalyticsRetention(
+  options?: AnalyticsRetentionOptions
+): Promise<AnalyticsRetentionResult> {
+  return getStorageRepository().runAnalyticsRetention(options);
+}
+
+export async function getAnalyticsRetentionCheckpoint(
+  jobName?: string
+): Promise<AnalyticsRetentionCheckpoint | null> {
+  return getStorageRepository().getRetentionCheckpoint(jobName);
 }
 
 export async function persistPaidRequest(input: PersistPaidRequestInput): Promise<void> {

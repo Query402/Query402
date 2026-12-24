@@ -12,6 +12,21 @@ import { buildDailySettledSpendByNetwork } from "../../analytics-daily-spend.js"
 import { DEFAULT_RECENT_LIMIT, MAX_PAYMENT_ATTEMPTS, MAX_USAGE_EVENTS } from "../constants.js";
 import { buildReconciliationReport } from "../reconcile.js";
 import {
+  DEFAULT_RETENTION_JOB_NAME,
+  mergeRetentionRollupIntoSummary,
+  normalizeRetentionOptions,
+  resolveResumeCursor,
+  type AnalyticsRetentionCheckpoint,
+  type AnalyticsRetentionOptions,
+  type AnalyticsRetentionResult
+} from "../retention.js";
+import {
+  countRemainingExpiredUsageRows,
+  executeSqliteRetentionBatch,
+  readSqliteRetentionCheckpoint,
+  readSqliteRetentionRollup
+} from "./retention-sql.js";
+import {
   buildAnalyticsSummary,
   paymentAttemptToRow,
   rowToPaymentAttempt,
@@ -288,10 +303,11 @@ export class SqliteStorageRepository implements StorageRepository {
       const usage = usageRows.map(rowToUsageEvent);
       const payments = paymentRows.map(rowToPaymentAttempt);
 
-      return buildAnalyticsSummary(usage, payments, {
+      const base = buildAnalyticsSummary(usage, payments, {
         recentUsageLimit,
         recentPaymentLimit
       });
+      return mergeRetentionRollupIntoSummary(base, readSqliteRetentionRollup(database));
     });
   }
 
@@ -348,6 +364,103 @@ export class SqliteStorageRepository implements StorageRepository {
         database.close();
       }
     });
+  }
+
+  async getRetentionCheckpoint(
+    jobName = DEFAULT_RETENTION_JOB_NAME
+  ): Promise<AnalyticsRetentionCheckpoint | null> {
+    return defer(() => readSqliteRetentionCheckpoint(getAnalyticsDb(this.dbPath), jobName));
+  }
+
+  async runAnalyticsRetention(
+    options: AnalyticsRetentionOptions = {}
+  ): Promise<AnalyticsRetentionResult> {
+    const cfg = normalizeRetentionOptions(options);
+    const existing = await this.getRetentionCheckpoint(cfg.jobName);
+    const resumedFromCursor = resolveResumeCursor(existing, cfg.cutoffIso);
+    const canResumeTotals = Boolean(
+      existing && !existing.completed && existing.cutoffIso === cfg.cutoffIso
+    );
+    let cursor = resumedFromCursor;
+    let totalPruned = canResumeTotals ? existing!.prunedRows : 0;
+    let batchesCompleted = canResumeTotals ? existing!.batchesCompleted : 0;
+    let prunedThisRun = 0;
+    let preservedThisRun = 0;
+    let batchesRun = 0;
+
+    while (cfg.maxBatches === null || batchesRun < cfg.maxBatches) {
+      const step = await this.enqueue(() =>
+        defer(() =>
+          runInAnalyticsTransaction(this.dbPath, (database) =>
+            executeSqliteRetentionBatch(database, {
+              jobName: cfg.jobName,
+              cutoffIso: cfg.cutoffIso,
+              batchSize: cfg.batchSize,
+              cursor,
+              priorPrunedRows: totalPruned,
+              priorBatchesCompleted: batchesCompleted
+            })
+          )
+        )
+      );
+
+      if (step.batchPruned === 0) {
+        return {
+          jobName: cfg.jobName,
+          cutoffIso: cfg.cutoffIso,
+          batchSize: cfg.batchSize,
+          batchesRun,
+          prunedCount: prunedThisRun,
+          preservedEvidenceCount: preservedThisRun,
+          remainingExpiredCount: 0,
+          resumedFromCursor,
+          checkpoint: step.checkpoint,
+          completed: true
+        };
+      }
+
+      batchesRun += 1;
+      prunedThisRun += step.batchPruned;
+      preservedThisRun += step.preservedEvidence;
+      totalPruned = step.checkpoint.prunedRows;
+      batchesCompleted = step.checkpoint.batchesCompleted;
+      cursor = step.nextCursor;
+
+      if (options.onBatchComplete) {
+        await options.onBatchComplete({
+          batchNumber: batchesRun,
+          batchPrunedCount: step.batchPruned,
+          totalPrunedCount: prunedThisRun,
+          preservedEvidenceCount: preservedThisRun,
+          checkpoint: step.checkpoint
+        });
+      }
+
+      if (step.checkpoint.completed) {
+        break;
+      }
+    }
+
+    const finalState = await defer(() => {
+      const database = getAnalyticsDb(this.dbPath);
+      return {
+        checkpoint: readSqliteRetentionCheckpoint(database, cfg.jobName)!,
+        remaining: countRemainingExpiredUsageRows(database, cfg.cutoffIso)
+      };
+    });
+
+    return {
+      jobName: cfg.jobName,
+      cutoffIso: cfg.cutoffIso,
+      batchSize: cfg.batchSize,
+      batchesRun,
+      prunedCount: prunedThisRun,
+      preservedEvidenceCount: preservedThisRun,
+      remainingExpiredCount: finalState.remaining,
+      resumedFromCursor,
+      checkpoint: finalState.checkpoint,
+      completed: finalState.remaining === 0
+    };
   }
 
   async acquireIdempotencyLock(
