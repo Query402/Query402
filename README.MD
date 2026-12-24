@@ -40,7 +40,7 @@ Query402 is a hackathon-ready marketplace-style router where agents can buy `sea
 Full technical breakdown: [`ARCHITECTURE.md`](./architecture.md)
 
 - `apps/api`
-  - Public routes: `/health`, `/api/providers`, `/api/catalog`, `/api/usage`, `/api/analytics`
+  - Public routes: `/health`, `/api/providers`, `/api/providers/circuit-breakers`, `/api/catalog`, `/api/usage`, `/api/analytics`
   - Protected routes: `/x402/search`, `/x402/news`, `/x402/scrape`
   - Demo convenience route: `POST /api/demo/run`
   - x402 integration in `src/lib/x402.ts` (provider-aware dynamic route pricing)
@@ -195,6 +195,30 @@ curl "$API_BASE/api/catalog"
 curl "$API_BASE/api/usage"
 curl "$API_BASE/api/analytics"
 ```
+
+`GET /api/catalog` returns a deterministic `revision` and an `ETag`. Repeat the request with `If-None-Match` to receive `304 Not Modified` when prices and capabilities are unchanged:
+
+```bash
+ETAG=$(curl -sI "$API_BASE/api/catalog" | tr -d '\r' | awk -F': ' 'tolower($1)=="etag" {print $2}')
+curl -i -H "If-None-Match: $ETAG" "$API_BASE/api/catalog"
+```
+
+Conditional GET is supported for the catalog only; other public routes and paid x402 routes ignore the validator.
+
+Usage history supports both the legacy `offset` parameter and cursor pagination:
+
+```bash
+curl "$API_BASE/api/usage?limit=100"
+curl "$API_BASE/api/usage?limit=100&cursor=<nextCursor-from-previous-response>"
+```
+
+Cursor pages are ordered by `createdAt` descending and then event ID descending. A cursor
+continues strictly after its last event: newer insertions are not repeated on later pages,
+and deleted events are simply absent. Events inserted later with sort keys before the cursor
+may appear in a later page. `cursor` and `offset` cannot be used together.
+
+The read-only `/api/providers/circuit-breakers` endpoint reports the observed breaker state
+(`closed`, `open`, `half-open`, or `unknown`) for each enabled provider without probing providers.
 
 For paid-route curl examples, including the demo-mode 402 challenge and retry, see [Demo-mode payment evidence](./docs/demo-payment-evidence.md).
 

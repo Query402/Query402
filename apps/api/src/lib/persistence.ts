@@ -7,6 +7,7 @@ import type {
   UsageEvent,
   PrivacySafeAnalyticsResponse,
   DetailedAnalyticsResponse,
+  PaymentFailureBreakdown,
   QueryMode,
   PaymentSource,
   ProviderExecutionMetadata,
@@ -15,7 +16,11 @@ import type {
 import type {
   PaginationOptions,
   AnalyticsQueryOptions,
-  PaymentUsagePair
+  DailySettledSpendQueryOptions,
+  PaymentUsagePair,
+  ReconciliationOptions,
+  ReconciliationReport,
+  UsagePaginationOptions
 } from "./storage/types.js";
 import { getStorageRepository } from "./storage/index.js";
 import {
@@ -23,6 +28,11 @@ import {
   getDetailedAnalytics,
   getAnalyticsConfig
 } from "./analytics-service.js";
+import {
+  FAILURE_SAMPLE_LIMIT,
+  buildPaymentFailureBreakdown,
+  failureWindow
+} from "./payment-failure-breakdown.js";
 import { getProviderById } from "./pricing.js";
 import { config, requirePayToAddress } from "./config.js";
 import {
@@ -153,7 +163,7 @@ export async function persistPaymentAndUsage(pair: PaymentUsagePair): Promise<vo
   });
 }
 
-export async function getUsageEvents(options?: PaginationOptions): Promise<UsageEvent[]> {
+export async function getUsageEvents(options?: UsagePaginationOptions): Promise<UsageEvent[]> {
   return getStorageRepository().getUsageEvents(options);
 }
 
@@ -169,6 +179,16 @@ export async function getAnalyticsSummary(
 
 export async function getSettlementDigest(): Promise<SettlementDigest> {
   return getStorageRepository().getSettlementDigest();
+}
+
+export async function getReconciliationReport(
+  options?: ReconciliationOptions
+): Promise<ReconciliationReport> {
+  return getStorageRepository().getReconciliationReport(options);
+}
+
+export async function getDailySettledSpend(options?: DailySettledSpendQueryOptions) {
+  return getStorageRepository().getDailySettledSpend(options);
 }
 
 export async function persistPaidRequest(input: PersistPaidRequestInput): Promise<void> {
@@ -225,6 +245,22 @@ export async function updateUsageEventsByPaymentId(
   if ("updateUsageByPaymentId" in repo && typeof repo.updateUsageByPaymentId === "function") {
     await repo.updateUsageByPaymentId(paymentId, evidenceUpdates);
   }
+}
+
+/**
+ * Payment failures over the last `windowHours`, by provider, payment source and error code.
+ * Read from the storage repository, so it works on both the memory and the SQLite backend.
+ */
+export async function getPaymentFailureBreakdownData(
+  windowHours: number,
+  now: Date = new Date()
+): Promise<PaymentFailureBreakdown> {
+  const window = failureWindow(windowHours, now);
+  const attempts = await getStorageRepository().getPaymentAttemptsInRange({
+    ...window,
+    limit: FAILURE_SAMPLE_LIMIT
+  });
+  return buildPaymentFailureBreakdown(attempts, window);
 }
 
 function readDb(): { usage: UsageEvent[]; payments: PaymentAttempt[] } {

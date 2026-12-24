@@ -1,0 +1,28 @@
+{
+  "x402Version": 2,
+  "resource": {
+    "url": "http://localhost:3001/x402/search?provider=search.premium&q=soroban",
+    "description": "Paid search endpoint on Query402",
+    "mimeType": "application/json"
+  },
+  "accepts": [
+    {
+      "scheme": "exact",
+      "network": "stellar:pubnet",
+      "asset": "CCW67TSZV3SSS2HXMBQ5JFGCKJNXKZM7UQUWUZPUTHXSTZLEO7SJMI75",
+      "amount": "010000.0",
+      "payTo": "GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAWHF",
+      "maxTimeoutSeconds": 60,
+      "extra": {}
+    },
+    {
+      "scheme": "exact",
+      "network": "stellar:testnet",
+      "asset": "CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA",
+      "amount": "20000",
+      "payTo": "GBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBZZZZ",
+      "maxTimeoutSeconds": 60,
+      "extra": {}
+    }
+  ]
+}

@@ -168,13 +168,13 @@ export function assertRequestMatchesEvidence(req: Request, evidence: PaymentEvid
   assertPriceMatchesProvider(evidence);
 }
 
-export interface BuildEvidenceFromRequirementsInput {
+interface BuildEvidenceFromRequirementsInput {
   req: Request;
   requirements: PaymentRequirements;
   paymentPayload?: PaymentPayload;
+  failure?: string;
   verifyResult?: VerifyResponse;
   settleResult?: SettleResponse;
-  failure?: string;
 }
 
 export function buildEvidenceFromRequirements(
@@ -376,7 +376,8 @@ export async function persistPaymentEvidence(
       payerPublicKey: evidence.payer,
       traceId: record.traceId,
       createdAt: now,
-      latencyMs: record.latencyMs
+      latencyMs: record.latencyMs,
+      paymentId: payment.id
     };
 
     await persistPaymentAndUsage({ payment, usage });

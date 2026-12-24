@@ -18,8 +18,11 @@
     "test": "vitest run --test-timeout=30000",
     "test:coverage": "vitest run --coverage --test-timeout=30000",
     "test:watch": "vitest",
+    "check:fallback": "tsx src/providers/fallback-check.ts",
     "migrate:analytics": "tsx src/scripts/migrate-db-json.ts",
-    "compare:settlement-digest": "tsx src/scripts/settlement-digest-compare.ts",
+    "reconcile": "tsx src/commands/reconcile.ts",
+    "precompare:catalog": "npm --prefix ../../packages/shared run build",
+    "compare:catalog": "tsx src/scripts/compare-catalog.ts",
     "lint": "eslint src",
     "format": "prettier --write src",
     "format:check": "prettier --check src"

@@ -1,5 +1,5 @@
-import { useEffect, useMemo, useRef, useState, type ChangeEvent, type ReactNode } from "react";
-import type { ProviderDefinition, QueryMode, SponsorshipPreview } from "@query402/shared";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import type { QueryMode, SponsorshipPreview } from "@query402/shared";
 import {
   Activity,
   AlertCircle,
@@ -32,9 +32,11 @@ import type {
 import { API_BASE_URL, fetchHealth, fetchJson, money } from "../lib/api.js";
 import {
   BudgetGate,
+  evaluateSponsorshipEligibility,
   fetchSponsorshipEnabled,
   fetchSponsorshipPreview,
-  runSponsoredPaidQuery
+  runSponsoredPaidQuery,
+  type SponsorshipEligibility
 } from "../lib/sponsorship.js";
 import {
   QUOTE_AMOUNT_DECIMALS,
@@ -58,8 +60,31 @@ import {
 } from "../lib/receipt.js";
 import { WalletSessionMachine, FreighterAdapter, type WalletState } from "../lib/wallet/index.js";
 import PaymentEvidenceBanner from "../components/PaymentEvidenceBanner.js";
-import PrintSummary from "../components/PrintSummary.js";
-import { formatFreshTimestamp, isFreshTimestamp } from "../lib/freshness.js";
+import ProviderComparisonPanel from "../components/ProviderComparisonPanel.js";
+import {
+  buildProviderComparison,
+  reconcileProviderSelection,
+  resolveComparisonFocus,
+  transferProviderSelection
+} from "../lib/providerComparison.js";
+import SourceDirectory from "../components/SourceDirectory.js";
+import {
+  DEFAULT_TIMESTAMP_MAX_AGE_MS,
+  DashboardFreshness,
+  freshnessStatusLabel,
+  formatFreshTimestamp,
+  isFreshTimestamp,
+  type DashboardFreshnessSnapshot
+} from "../lib/freshness.js";
+import { fetchCatalog, type CatalogResponse } from "../lib/catalog.js";
+import {
+  QueryComparisonStore,
+  fallbackBadgeFor,
+  type ComparisonSelection,
+  type ComparisonSlot,
+  type ComparisonSnapshot,
+  type QueryComparison
+} from "../lib/comparison.js";
 
 const modeLabels: Record<QueryMode, string> = {
   search: "Search",
@@ -159,19 +184,51 @@ export default function ControlDeckPage() {
     machine.setAdapter(new FreighterAdapter());
     return machine;
   }, []);
+  const lastWalletIdentity = useRef<string | null>(null);
 
   useEffect(() => {
     return walletMachine.subscribe(setWalletState);
   }, [walletMachine]);
+
+  useEffect(() => {
+    if (walletState.status === "connecting" || walletState.status === "signing") {
+      return;
+    }
+
+    const identity =
+      walletState.status === "connected"
+        ? `${walletState.address ?? ""}:${walletState.network ?? ""}`
+        : null;
+    if (
+      walletState.status === "reconnecting" ||
+      (lastWalletIdentity.current !== null && identity !== lastWalletIdentity.current)
+    ) {
+      setResult(null);
+      setPreview(null);
+      setPreviewError(null);
+      // Retained comparison data belongs to the previous wallet session.
+      comparisonStoreRef.current.resetSession();
+      refreshComparisonView();
+    }
+    lastWalletIdentity.current = identity;
+  }, [walletState.status, walletState.address, walletState.network]);
+
   const [queryInput, setQueryInput] = useState("latest stellar x402 updates");
   const [urlInput, setUrlInput] = useState("https://developers.stellar.org");
-  const [providers, setProviders] = useState<ProviderDefinition[]>([]);
   const [selectedProvider, setSelectedProvider] = useState<string>(modeDefaultProvider.search);
+  const [comparisonFocusId, setComparisonFocusId] = useState<string | null>(null);
+  const [comparisonAnnouncement, setComparisonAnnouncement] = useState("");
   const [result, setResult] = useState<PaidQueryResponse | null>(null);
-  const [analytics, setAnalytics] = useState<AnalyticsResponse | null>(null);
-  const [privacySafeAnalytics, setPrivacySafeAnalytics] =
-    useState<PrivacySafeAnalyticsResponse | null>(null);
-  const [isAnalyticsLoading, setIsAnalyticsLoading] = useState(false);
+  const comparisonStoreRef = useRef(new QueryComparisonStore());
+  const [comparisonView, setComparisonView] = useState<{
+    results: ComparisonSnapshot[];
+    selection: ComparisonSelection;
+    comparison: QueryComparison | null;
+  }>(() => ({
+    results: comparisonStoreRef.current.results,
+    selection: comparisonStoreRef.current.selected,
+    comparison: comparisonStoreRef.current.comparison
+  }));
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [sponsorshipEnabled, setSponsorshipEnabled] = useState(false);
@@ -185,16 +242,35 @@ export default function ControlDeckPage() {
   const [isPreviewLoading, setIsPreviewLoading] = useState(false);
   const [demoMode, setDemoMode] = useState(false);
   const budgetGateRef = useRef(new BudgetGate());
-  const [budgetGateDecision, setBudgetGateDecision] = useState(() => budgetGateRef.current.decision);
-  const [receiptInspection, setReceiptInspection] = useState<ReceiptInspection | null>(null);
-  const [isInspectingReceipt, setIsInspectingReceipt] = useState(false);
-  const quoteCheckoutRef = useRef<QuoteCheckout | null>(null);
-  if (!quoteCheckoutRef.current) {
-    quoteCheckoutRef.current = new QuoteCheckout();
-  }
-  const [quoteCheckout, setQuoteCheckout] = useState<QuoteCheckoutState>(() =>
-    quoteCheckoutRef.current!.getState()
+  const [budgetGateDecision, setBudgetGateDecision] = useState(
+    () => budgetGateRef.current.decision
   );
+
+  const apiBaseUrl = API_BASE_URL;
+  const freshness = useMemo(
+    () => new DashboardFreshness({ staleAfterMs: DEFAULT_TIMESTAMP_MAX_AGE_MS }),
+    [apiBaseUrl]
+  );
+  const [, setFreshnessVersion] = useState(0);
+
+  useEffect(() => {
+    return freshness.subscribe(() => setFreshnessVersion((version) => version + 1));
+  }, [freshness]);
+
+  // A new API endpoint gets a clean tracker; unmount releases every stale timer.
+  useEffect(() => {
+    freshness.reset();
+    return () => freshness.dispose();
+  }, [freshness, apiBaseUrl]);
+
+  const catalogSnapshot = freshness.get<CatalogResponse>("catalog");
+  const analyticsSnapshot = freshness.get<AnalyticsResponse>("analytics");
+  const privacySnapshot = freshness.get<PrivacySafeAnalyticsResponse>("privacyAnalytics");
+
+  const providers = useMemo(() => catalogSnapshot.data?.providers ?? [], [catalogSnapshot.data]);
+  const analytics = analyticsSnapshot.data;
+  const privacySafeAnalytics = privacySnapshot.data;
+  const isAnalyticsLoading = analyticsSnapshot.isLoading || privacySnapshot.isLoading;
 
   const modeProviders = useMemo(
     () => providers.filter((provider) => provider.category === mode && provider.enabled),
@@ -206,9 +282,20 @@ export default function ControlDeckPage() {
     [modeProviders, selectedProvider]
   );
 
+  const providerComparison = useMemo(
+    () =>
+      buildProviderComparison(providers, mode, {
+        selectedProviderId: selectedProvider || null
+      }),
+    [providers, mode, selectedProvider]
+  );
+
   const activeInput = mode === "scrape" ? urlInput : queryInput;
   const walletConnected = walletState.status === "connected";
-  const activeNetwork = walletState.network ?? healthDiagnostics?.network ?? DEFAULT_NETWORK;
+  const sponsorshipEligibility = useMemo(
+    () => evaluateSponsorshipEligibility(preview, previewError),
+    [preview, previewError]
+  );
   const estimatedTokenAmount =
     selectedProviderDetails?.priceUsd.toFixed(TOKEN_DECIMALS) ?? "0.0000000";
   const estimatedTokenBaseUnits = selectedProviderDetails
@@ -282,6 +369,25 @@ export default function ControlDeckPage() {
     return `${address.slice(0, 6)}...${address.slice(-6)}`;
   }
 
+  function refreshComparisonView() {
+    const store = comparisonStoreRef.current;
+    setComparisonView({
+      results: store.results,
+      selection: store.selected,
+      comparison: store.comparison
+    });
+  }
+
+  function selectComparisonSlot(slot: ComparisonSlot, id: string) {
+    comparisonStoreRef.current.select(slot, id);
+    refreshComparisonView();
+  }
+
+  function clearComparisonSelection() {
+    comparisonStoreRef.current.clearComparison();
+    refreshComparisonView();
+  }
+
   async function connectWallet() {
     setError(null);
     try {
@@ -296,29 +402,43 @@ export default function ControlDeckPage() {
     walletMachine.disconnect();
   }
 
-  async function refreshMetrics() {
-    setIsAnalyticsLoading(true);
+  async function loadCatalog() {
+    const requestId = freshness.begin("catalog");
     try {
-      const data = await fetchJson<AnalyticsResponse>(`${API_BASE_URL}/api/analytics`);
-      setAnalytics(data);
-
-      // Fetch privacy-safe analytics
-      try {
-        const privacySafeData = await fetchJson<PrivacySafeAnalyticsResponse>(
-          `${API_BASE_URL}/api/v1/analytics?limit=5`
-        );
-        setPrivacySafeAnalytics(privacySafeData);
-      } catch (analyticsError) {
-        // Silently fail to fetch privacy-safe analytics if endpoint not available
-        console.warn("Could not fetch privacy-safe analytics", analyticsError);
-      }
-    } finally {
-      setIsAnalyticsLoading(false);
+      const { catalog } = await fetchCatalog({ apiBaseUrl });
+      freshness.succeed("catalog", requestId, catalog);
+    } catch (catalogError) {
+      freshness.fail("catalog", requestId, catalogError);
     }
   }
 
-  const showAnalyticsSkeleton =
-    isAnalyticsLoading && analytics === null && privacySafeAnalytics === null;
+  async function loadAnalytics() {
+    const requestId = freshness.begin("analytics");
+    try {
+      const data = await fetchJson<AnalyticsResponse>(`${apiBaseUrl}/api/analytics`);
+      freshness.succeed("analytics", requestId, data);
+    } catch (analyticsError) {
+      freshness.fail("analytics", requestId, analyticsError);
+    }
+  }
+
+  async function loadPrivacyAnalytics() {
+    const requestId = freshness.begin("privacyAnalytics");
+    try {
+      const data = await fetchJson<PrivacySafeAnalyticsResponse>(
+        `${apiBaseUrl}/api/v1/analytics?limit=5`
+      );
+      freshness.succeed("privacyAnalytics", requestId, data);
+    } catch (analyticsError) {
+      freshness.fail("privacyAnalytics", requestId, analyticsError);
+    }
+  }
+
+  async function refreshMetrics() {
+    await Promise.all([loadAnalytics(), loadPrivacyAnalytics()]);
+  }
+
+  const showAnalyticsSkeleton = isAnalyticsLoading && analytics === null;
   const hasUsageHistory = (analytics?.totalQueries ?? 0) > 0;
 
   type ReceiptFeedback = { kind: "copied" | "downloaded"; at: number } | null;
@@ -382,20 +502,38 @@ export default function ControlDeckPage() {
 
   useEffect(() => {
     async function bootstrap() {
-      const [providersResponse, sponsorshipActive, health] = await Promise.all([
-        fetchJson<{ providers: ProviderDefinition[] }>(`${API_BASE_URL}/api/providers`),
-        fetchSponsorshipEnabled(API_BASE_URL),
-        fetchHealth(API_BASE_URL)
+      // Independent sources settle independently: a catalog failure must not
+      // block health or sponsorship, and vice versa.
+      const [, sponsorshipResult, healthResult] = await Promise.allSettled([
+        loadCatalog(),
+        fetchSponsorshipEnabled(apiBaseUrl),
+        fetchHealth(apiBaseUrl)
       ]);
-      setProviders(providersResponse.providers);
+
       setSelectedProvider(modeDefaultProvider.search);
-      setSponsorshipEnabled(sponsorshipActive);
-      setDemoMode(health.demoMode ?? false);
-      setHealthDiagnostics({
-        network: health.network ?? health.diagnostics?.network,
-        payToConfigured: health.diagnostics?.payToConfigured ?? false,
-        payToAddress: health.diagnostics?.payToAddress
-      });
+
+      if (sponsorshipResult.status === "fulfilled") {
+        setSponsorshipEnabled(sponsorshipResult.value);
+      } else {
+        console.warn("Could not fetch sponsorship status", sponsorshipResult.reason);
+      }
+
+      if (healthResult.status === "fulfilled") {
+        const health = healthResult.value;
+        setDemoMode(health.demoMode ?? false);
+        setHealthDiagnostics({
+          network: health.network ?? health.diagnostics?.network,
+          payToConfigured: health.diagnostics?.payToConfigured ?? false,
+          payToAddress: health.diagnostics?.payToAddress
+        });
+      } else {
+        setError(
+          healthResult.reason instanceof Error
+            ? healthResult.reason.message
+            : "Failed to load API health"
+        );
+      }
+
       await refreshMetrics();
     }
 
@@ -407,11 +545,50 @@ export default function ControlDeckPage() {
   }, []);
 
   useEffect(() => {
-    const first = modeProviders[0];
-    if (first && !modeProviders.some((provider) => provider.id === selectedProvider)) {
-      setSelectedProvider(first.id);
+    const reconciliation = reconcileProviderSelection({
+      providers,
+      mode,
+      selectedProviderId: selectedProvider || null,
+      defaultProviderId: modeDefaultProvider[mode]
+    });
+
+    if (reconciliation.changed) {
+      setSelectedProvider(reconciliation.selectedProviderId ?? "");
     }
-  }, [modeProviders, selectedProvider]);
+  }, [providers, mode, selectedProvider]);
+
+  useEffect(() => {
+    setComparisonFocusId((current) => {
+      const next = resolveComparisonFocus(
+        providerComparison.rows,
+        current,
+        selectedProvider || null
+      );
+      return next === current ? current : next;
+    });
+  }, [providerComparison, selectedProvider]);
+
+  function handleTransferProvider(providerId: string) {
+    try {
+      const transfer = transferProviderSelection({
+        rows: providerComparison.rows,
+        mode,
+        providerId,
+        onSelect: setSelectedProvider
+      });
+      const row = providerComparison.rows.find((entry) => entry.id === transfer.providerId);
+      setComparisonFocusId(transfer.providerId);
+      setComparisonAnnouncement(
+        `${row?.nameLabel ?? transfer.providerId} is selected for the ${modeLabels[mode]} query form. No query has been submitted.`
+      );
+    } catch (transferError) {
+      setComparisonAnnouncement(
+        transferError instanceof Error
+          ? transferError.message
+          : "Provider selection could not be transferred"
+      );
+    }
+  }
 
   useEffect(() => {
     if (!walletConnected && paymentMode === "sponsored") {
@@ -440,9 +617,12 @@ export default function ControlDeckPage() {
     }
 
     const controller = new AbortController();
-    const requestId = budgetGateRef.current.beginRequest();
-    setIsPreviewLoading(true);
+    // Reset outdated preview data immediately when mode or provider changes.
+    setPreview(null);
     setPreviewError(null);
+    const requestId = budgetGateRef.current.beginRequest();
+    setBudgetGateDecision(budgetGateRef.current.decision);
+    setIsPreviewLoading(true);
 
     fetchSponsorshipPreview({
       apiBaseUrl: API_BASE_URL,
@@ -463,9 +643,10 @@ export default function ControlDeckPage() {
           return;
         }
         setPreview(null);
-        const reason = err instanceof Error && err.name !== "AbortError"
-          ? err.message
-          : "Grant preview unavailable";
+        const reason =
+          err instanceof Error && err.name !== "AbortError"
+            ? err.message
+            : "Grant preview unavailable";
         setPreviewError(reason);
         budgetGateRef.current.applyError(requestId, reason);
         setBudgetGateDecision(budgetGateRef.current.decision);
@@ -593,6 +774,33 @@ export default function ControlDeckPage() {
       if (state.status === "paid") {
         await refreshMetrics();
       }
+      if (paymentMode === "sponsored" && !budgetGateDecision.allowed) {
+        throw new Error(budgetGateDecision.reason ?? "Sponsored preview is not eligible");
+      }
+
+      const data =
+        paymentMode === "wallet"
+          ? await runWalletPaidQuery({
+              apiBaseUrl: API_BASE_URL,
+              mode,
+              provider: selectedProvider,
+              query: mode === "scrape" ? undefined : queryInput,
+              url: mode === "scrape" ? urlInput : undefined,
+              wallet: walletMachine
+            })
+          : await runSponsoredPaidQuery({
+              apiBaseUrl: API_BASE_URL,
+              mode,
+              provider: selectedProvider,
+              query: mode === "scrape" ? undefined : queryInput,
+              url: mode === "scrape" ? urlInput : undefined,
+              walletAddress: walletState.address!
+            });
+
+      setResult(data);
+      comparisonStoreRef.current.retain(data);
+      refreshComparisonView();
+      await refreshMetrics();
     } catch (runError) {
       setError(normalizePaymentError(runError instanceof Error ? runError.message : null));
     } finally {
@@ -677,15 +885,23 @@ export default function ControlDeckPage() {
                 type="button"
                 className="wallet-btn"
                 onClick={connectWallet}
-                disabled={walletConnected || walletState.status === "connecting"}
+                disabled={
+                  walletConnected ||
+                  walletState.status === "connecting" ||
+                  walletState.status === "reconnecting"
+                }
               >
-                {walletState.status === "connecting" ? "Connecting..." : "Connect Wallet"}
+                {walletState.status === "connecting"
+                  ? "Connecting..."
+                  : walletState.status === "reconnecting"
+                    ? "Reconnecting..."
+                    : "Connect Wallet"}
               </button>
               <button
                 type="button"
                 className="wallet-btn ghost"
                 onClick={disconnectWallet}
-                disabled={!walletConnected}
+                disabled={walletState.status === "disconnected"}
               >
                 Disconnect
               </button>
@@ -802,6 +1018,13 @@ export default function ControlDeckPage() {
             </p>
           </div>
 
+          <FreshnessPill
+            label="Catalog"
+            snapshot={catalogSnapshot}
+            onRetry={loadCatalog}
+            retryLabel="Retry catalog"
+          />
+
           <div className="provider-strip">
             {modeProviders.length === 0 ? (
               <p className="empty-note" style={{ margin: "1rem" }}>
@@ -900,6 +1123,16 @@ export default function ControlDeckPage() {
             )}
           </div>
 
+          <ProviderComparisonPanel
+            mode={mode}
+            comparison={providerComparison}
+            selectedProviderId={selectedProvider || null}
+            focusedProviderId={comparisonFocusId}
+            announcement={comparisonAnnouncement}
+            onFocusChange={setComparisonFocusId}
+            onTransfer={handleTransferProvider}
+          />
+
           <div className="action-row preflight">
             <div>
               <p className="action-label">Provider lock</p>
@@ -943,7 +1176,9 @@ export default function ControlDeckPage() {
               {isLoading || walletState.status === "signing" ? "Executing..." : "Run paid query"}
               <TerminalSquare size={16} />
             </button>
-            {paymentMode === "sponsored" && !budgetGateDecision.allowed && budgetGateDecision.reason ? (
+            {paymentMode === "sponsored" &&
+            !budgetGateDecision.allowed &&
+            budgetGateDecision.reason ? (
               <p className="error-box" data-testid="budget-gate-reason">
                 {budgetGateDecision.reason}
               </p>
@@ -966,6 +1201,7 @@ export default function ControlDeckPage() {
               preview={preview}
               loading={isPreviewLoading}
               error={previewError}
+              eligibility={sponsorshipEligibility}
               providerName={selectedProviderDetails?.name ?? selectedProvider}
               walletAddress={walletState.address}
             />
@@ -1085,6 +1321,11 @@ export default function ControlDeckPage() {
                   </div>
                 </div>
 
+                <SourceDirectory
+                  key={`${result.result.traceId}-${result.result.timestamp}`}
+                  items={result.result.items}
+                />
+
                 <div className="item-stack">
                   {result.result.items.map((item) => (
                     <article key={`${item.url}-${item.title}`}>
@@ -1100,25 +1341,13 @@ export default function ControlDeckPage() {
             )}
           </div>
 
-          <div className="receipt-inspector" data-testid="receipt-inspector">
-            <p className="receipt-eyebrow">Inspect a saved receipt</p>
-            <p className="receipt-hint">
-              Load a Query402 receipt JSON file to review it locally. The file is read in memory
-              only — it is never uploaded, persisted, or used to run a paid query.
-            </p>
-            <input
-              type="file"
-              accept=".json,application/json"
-              className="receipt-file-input"
-              data-testid="receipt-file-input"
-              onChange={handleReceiptFileChange}
-              disabled={isInspectingReceipt}
-            />
-            {isInspectingReceipt ? (
-              <p className="receipt-inspection-status">Reading receipt…</p>
-            ) : null}
-            {receiptInspection ? <ReceiptInspectionPanel inspection={receiptInspection} /> : null}
-          </div>
+          <ResultComparisonPanel
+            results={comparisonView.results}
+            selection={comparisonView.selection}
+            comparison={comparisonView.comparison}
+            onSelect={selectComparisonSlot}
+            onClear={clearComparisonSelection}
+          />
         </section>
 
         <aside className="bay bay--right lift-in delay-3">
@@ -1129,6 +1358,20 @@ export default function ControlDeckPage() {
               <span>Total spend (legacy)</span>
             </div>
           </div>
+
+          <FreshnessPill
+            label="Analytics"
+            snapshot={analyticsSnapshot}
+            onRetry={loadAnalytics}
+            retryLabel="Retry analytics"
+          />
+
+          <FreshnessPill
+            label="Privacy analytics"
+            snapshot={privacySnapshot}
+            onRetry={loadPrivacyAnalytics}
+            retryLabel="Retry privacy analytics"
+          />
 
           {/* Privacy-safe Analytics Section */}
           {privacySafeAnalytics && (
@@ -1379,6 +1622,42 @@ export default function ControlDeckPage() {
   );
 }
 
+function FreshnessPill(props: {
+  label: string;
+  snapshot: DashboardFreshnessSnapshot<unknown>;
+  onRetry: () => void;
+  retryLabel: string;
+}) {
+  const { snapshot } = props;
+  const tone = snapshot.isUnavailable
+    ? "unavailable"
+    : snapshot.isStale
+      ? "stale"
+      : snapshot.isLoading
+        ? "loading"
+        : "ready";
+
+  return (
+    <div
+      className={`freshness-pill freshness-pill--${tone}`}
+      data-testid={`freshness-${props.label.toLowerCase().replace(/\s+/g, "-")}`}
+    >
+      <span className="freshness-pill-label">{props.label}</span>
+      <span className="freshness-pill-status">{freshnessStatusLabel(snapshot)}</span>
+      {snapshot.error ? (
+        <span className="freshness-pill-error" title={snapshot.error}>
+          error
+        </span>
+      ) : null}
+      {snapshot.isStale || snapshot.isUnavailable || snapshot.error ? (
+        <button type="button" className="freshness-retry" onClick={props.onRetry}>
+          {props.retryLabel}
+        </button>
+      ) : null}
+    </div>
+  );
+}
+
 function StatTile(props: { label: string; value: string; icon: ReactNode; isLoading?: boolean }) {
   return (
     <div className="stat-tile">
@@ -1412,18 +1691,220 @@ function shortAddressInline(address: string) {
   return `${address.slice(0, 6)}...${address.slice(-6)}`;
 }
 
+function formatSignedNumber(value: number, suffix: string) {
+  if (value === 0) {
+    return `0${suffix}`;
+  }
+  return `${value > 0 ? "+" : ""}${value}${suffix}`;
+}
+
+function formatSignedUsd(value: number) {
+  if (value === 0) {
+    return "$0.000";
+  }
+  return `${value > 0 ? "+" : "-"}$${Math.abs(value).toFixed(3)}`;
+}
+
+function ResultComparisonPanel(props: {
+  results: ComparisonSnapshot[];
+  selection: ComparisonSelection;
+  comparison: QueryComparison | null;
+  onSelect: (slot: ComparisonSlot, id: string) => void;
+  onClear: () => void;
+}) {
+  const { results, selection, comparison, onSelect, onClear } = props;
+  const hasSelection = Boolean(selection.aId || selection.bId);
+
+  return (
+    <div className="comparison-panel">
+      <div className="bay-head bay-head--compact">
+        <h2>Compare completed queries</h2>
+        <button type="button" className="ghost-btn" onClick={onClear} disabled={!hasSelection}>
+          Clear comparison
+        </button>
+      </div>
+
+      {results.length === 0 ? (
+        <p className="empty-note">
+          Run a query to keep its result in memory for side-by-side review. No extra paid call is
+          made.
+        </p>
+      ) : (
+        <>
+          <div className="comparison-picker">
+            {results.map((snapshot, index) => {
+              const badge = fallbackBadgeFor(snapshot);
+              const slotA = selection.aId === snapshot.id;
+              const slotB = selection.bId === snapshot.id;
+              return (
+                <div key={snapshot.id} className="comparison-picker-row">
+                  <div>
+                    <p className="action-label">
+                      Result {index + 1}: {snapshot.providerName} · {snapshot.mode} ·{" "}
+                      {snapshot.traceId || "no trace"}
+                    </p>
+                    <p className="action-value">
+                      {snapshot.latencyMs !== null ? `${snapshot.latencyMs}ms` : "latency n/a"} ·{" "}
+                      {snapshot.priceUsd !== null ? money(snapshot.priceUsd) : "price n/a"}
+                    </p>
+                    <span className={`source-badge ${badge.state}`}>{badge.label}</span>
+                  </div>
+                  <div className="comparison-slot-buttons">
+                    <button
+                      type="button"
+                      className={slotA ? "mode-btn active" : "mode-btn"}
+                      onClick={() => onSelect("a", snapshot.id)}
+                    >
+                      Set A
+                    </button>
+                    <button
+                      type="button"
+                      className={slotB ? "mode-btn active" : "mode-btn"}
+                      onClick={() => onSelect("b", snapshot.id)}
+                    >
+                      Set B
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+
+          {comparison ? (
+            <div className="comparison-result">
+              <div className="comparison-metrics">
+                <span>Shared sources: {comparison.sharedSources.length}</span>
+                <span>Only A: {comparison.uniqueToA.length}</span>
+                <span>Only B: {comparison.uniqueToB.length}</span>
+                <span>
+                  Latency Δ (B−A):{" "}
+                  {comparison.latencyDeltaMs !== null
+                    ? formatSignedNumber(comparison.latencyDeltaMs, "ms")
+                    : "n/a"}
+                </span>
+                <span>
+                  Price Δ (B−A):{" "}
+                  {comparison.priceDeltaUsd !== null
+                    ? formatSignedUsd(comparison.priceDeltaUsd)
+                    : "n/a"}
+                </span>
+              </div>
+              <div className="comparison-badges">
+                <span>
+                  A:{" "}
+                  <span className={`source-badge ${comparison.fallbackA.state}`}>
+                    {comparison.fallbackA.label}
+                  </span>
+                </span>
+                <span>
+                  B:{" "}
+                  <span className={`source-badge ${comparison.fallbackB.state}`}>
+                    {comparison.fallbackB.label}
+                  </span>
+                </span>
+              </div>
+
+              <p className="action-label">Shared sources and rank changes</p>
+              {comparison.sharedSources.length === 0 ? (
+                <p className="empty-note">No shared sources between the two results.</p>
+              ) : (
+                <ul className="comparison-list">
+                  {comparison.sharedSources.map((source) => (
+                    <li key={source.url}>
+                      <span>{source.titleA}</span>{" "}
+                      <a href={source.url} target="_blank" rel="noreferrer">
+                        {source.url}
+                      </a>{" "}
+                      <span>
+                        #{source.rankA} → #{source.rankB} (
+                        {source.direction === "up"
+                          ? "↑ up"
+                          : source.direction === "down"
+                            ? "↓ down"
+                            : "= same"}
+                        )
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              )}
+
+              <p className="action-label">Only in A</p>
+              {comparison.uniqueToA.length === 0 ? (
+                <p className="empty-note">None</p>
+              ) : (
+                <ul className="comparison-list">
+                  {comparison.uniqueToA.map((source) => (
+                    <li key={source.url}>
+                      <a href={source.url} target="_blank" rel="noreferrer">
+                        {source.title}
+                      </a>{" "}
+                      <span>#{source.rank}</span>
+                    </li>
+                  ))}
+                </ul>
+              )}
+
+              <p className="action-label">Only in B</p>
+              {comparison.uniqueToB.length === 0 ? (
+                <p className="empty-note">None</p>
+              ) : (
+                <ul className="comparison-list">
+                  {comparison.uniqueToB.map((source) => (
+                    <li key={source.url}>
+                      <a href={source.url} target="_blank" rel="noreferrer">
+                        {source.title}
+                      </a>{" "}
+                      <span>#{source.rank}</span>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          ) : (
+            <p className="empty-note">
+              Select one result for slot A and a second result for slot B to compare source
+              coverage.
+            </p>
+          )}
+        </>
+      )}
+    </div>
+  );
+}
+
+function eligibilityChipIcon(state: SponsorshipEligibility["state"]) {
+  switch (state) {
+    case "eligible":
+      return <CheckCircle2 size={12} />;
+    case "restricted":
+      return <AlertTriangle size={12} />;
+    case "insufficient_budget":
+      return <AlertCircle size={12} />;
+    default:
+      return <XCircle size={12} />;
+  }
+}
+
 function SponsorshipPreviewPanel(props: {
   preview: SponsorshipPreview | null;
   loading: boolean;
   error: string | null;
+  eligibility: SponsorshipEligibility;
   providerName: string;
   walletAddress: string | undefined;
 }) {
-  const { preview, loading, error, providerName, walletAddress } = props;
+  const { preview, loading, error, eligibility, providerName, walletAddress } = props;
+  const eligible = eligibility.state === "eligible";
+  const tone = eligible ? "allowed" : preview || error ? "denied" : "pending";
 
   if (loading && !preview) {
     return (
-      <div className="grant-preview-card" data-loading="true">
+      <div
+        className={`grant-preview-card ${tone} state-${eligibility.state}`}
+        data-loading="true"
+        data-eligibility={eligibility.state}
+      >
         <header className="grant-preview-head">
           <ShieldCheck size={14} />
           <h3>Sponsored grant status</h3>
@@ -1438,32 +1919,25 @@ function SponsorshipPreviewPanel(props: {
     );
   }
 
-  if (error) {
+  if (!preview) {
     return (
-      <div className="grant-preview-card denied" data-loading="false">
+      <div
+        className={`grant-preview-card ${tone} state-${eligibility.state}`}
+        data-loading="false"
+        data-eligibility={eligibility.state}
+      >
         <header className="grant-preview-head">
           <ShieldCheck size={14} />
           <h3>Sponsored grant status</h3>
-          <span className="grant-preview-chip denied">
-            <XCircle size={12} /> unavailable
+          <span className={`grant-preview-chip ${tone} state-${eligibility.state}`}>
+            {eligibilityChipIcon(eligibility.state)} {eligibility.label}
           </span>
         </header>
-        <p className="grant-preview-summary denied">
-          Could not fetch grant status: {error}. Try reconnecting wallet or refresh the page.
-        </p>
+        <p className="grant-preview-summary">{eligibility.summary}</p>
+        <p className="grant-preview-actionable">{eligibility.nextAction}</p>
       </div>
     );
   }
-
-  if (!preview) {
-    return null;
-  }
-
-  const allowed = preview.available;
-  const allowLabel = allowed ? "Policy will allow" : "Policy will deny";
-  const allowSubtitle = allowed
-    ? "A fresh grant will be issued on execute and consumed within the budget cap."
-    : previewReasonCopy(preview.decision, preview.reason);
 
   const walletDisplay = walletAddress ? shortAddressInline(walletAddress) : "No wallet";
   const expiryCopy = preview.grant.expiresInSeconds
@@ -1471,28 +1945,36 @@ function SponsorshipPreviewPanel(props: {
     : "expired";
   const restrictionMode = preview.grant.restrictions.mode;
   const restrictionProvider = preview.grant.restrictions.providerId;
+  const remaining = eligibility.remainingAllowanceUsd ?? 0;
 
   return (
-    <div className={allowed ? "grant-preview-card allowed" : "grant-preview-card denied"}>
+    <div
+      className={`grant-preview-card ${tone} state-${eligibility.state}`}
+      data-loading={loading ? "true" : "false"}
+      data-eligibility={eligibility.state}
+    >
       <header className="grant-preview-head">
         <ShieldCheck size={14} />
         <h3>Sponsored grant status</h3>
-        <span className={allowed ? "grant-preview-chip allowed" : "grant-preview-chip denied"}>
-          {allowed ? (
-            <>
-              <CheckCircle2 size={12} /> {allowLabel}
-            </>
-          ) : (
-            <>
-              <XCircle size={12} /> {allowLabel}
-            </>
-          )}
+        <span className={`grant-preview-chip ${tone} state-${eligibility.state}`}>
+          {eligibilityChipIcon(eligibility.state)} {eligibility.label}
         </span>
       </header>
 
-      <p className="grant-preview-summary">{allowSubtitle}</p>
+      <p className="grant-preview-summary">{eligibility.summary}</p>
 
       <div className="grant-preview-grid">
+        <GrantRow label="Mode" value={eligibility.mode ?? preview.mode} tone="neutral" />
+        <GrantRow
+          label="Provider"
+          value={eligibility.providerName ?? providerName}
+          tone={eligibility.state === "restricted" ? "deny" : "neutral"}
+        />
+        <GrantRow
+          label="Remaining allowance"
+          value={money(remaining)}
+          tone={eligible ? "ok" : eligibility.state === "insufficient_budget" ? "deny" : "warn"}
+        />
         <GrantRow label="Wallet" value={walletDisplay} tone="neutral" />
         <GrantRow
           label="Grant API"
@@ -1521,7 +2003,6 @@ function SponsorshipPreviewPanel(props: {
                 : "neutral"
           }
         />
-        <GrantRow label="Provider" value={providerName} tone={allowed ? "neutral" : "warn"} />
         <GrantRow
           label="Restriction"
           value={
@@ -1547,13 +2028,9 @@ function SponsorshipPreviewPanel(props: {
         />
       </div>
 
-      {!allowed ? (
-        <p className="grant-preview-actionable">{denyActionableCopy(preview.decision)}</p>
-      ) : (
-        <p className="grant-preview-actionable ok">
-          Ready to execute. Funds will be reserved against the wallet budget before the paid run.
-        </p>
-      )}
+      <p className={eligible ? "grant-preview-actionable ok" : "grant-preview-actionable"}>
+        {eligibility.nextAction}
+      </p>
     </div>
   );
 }
@@ -1583,32 +2060,6 @@ function formatDuration(totalSeconds: number) {
   const hours = Math.floor(minutes / 60);
   const rem = minutes % 60;
   return rem > 0 ? `${hours}h ${rem}m` : `${hours}h`;
-}
-
-function previewReasonCopy(decision: string, reason: string | undefined) {
-  if (reason) {
-    return `Policy will deny with ${decision} (${reason}). Adjust the request or grant, then retry.`;
-  }
-  return `Policy will deny with ${decision}. Adjust the request or grant, then retry.`;
-}
-
-function denyActionableCopy(decision: string) {
-  switch (decision) {
-    case "denied_sponsorship_disabled":
-      return "Sponsorship is currently disabled on the API. Contact the operator or switch to wallet payment.";
-    case "denied_storage_unavailable":
-      return "Sponsorship storage is not reachable right now. Retry shortly or fall back to wallet payment.";
-    case "denied_wrong_provider":
-      return "This provider is not available for sponsored runs. Pick another provider for this mode or switch to wallet payment.";
-    case "denied_price_exceeded":
-      return "The selected provider costs more than the grant cap. Pick a cheaper provider or wait for a fresh grant with a higher cap.";
-    case "denied_expired":
-      return "A grant signal was already issued but is expired. Re-run to mint a new one.";
-    case "denied_budget_exceeded":
-      return "The daily sponsored budget is exhausted. Try again tomorrow, switch wallets, or fall back to wallet payment.";
-    default:
-      return "Policy will deny this request. See the reason above and adjust inputs.";
-  }
 }
 
 const evidenceIconMap: Record<string, ReactNode> = {

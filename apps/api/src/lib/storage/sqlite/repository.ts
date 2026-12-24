@@ -1,11 +1,16 @@
-import type Database from "better-sqlite3";
+import Database from "better-sqlite3";
+import { existsSync } from "node:fs";
+import { configuredDataDirectory, resolveConfinedDataPath } from "../paths.js";
 import type {
   AnalyticsSummary,
+  DailySettledSpendByNetwork,
   PaymentAttempt,
   SettlementDigest,
   UsageEvent
 } from "@query402/shared";
+import { buildDailySettledSpendByNetwork } from "../../analytics-daily-spend.js";
 import { DEFAULT_RECENT_LIMIT, MAX_PAYMENT_ATTEMPTS, MAX_USAGE_EVENTS } from "../constants.js";
+import { buildReconciliationReport } from "../reconcile.js";
 import {
   buildAnalyticsSummary,
   paymentAttemptToRow,
@@ -15,10 +20,15 @@ import {
 } from "../serialization.js";
 import type {
   AnalyticsQueryOptions,
+  DailySettledSpendQueryOptions,
   IdempotencyAcquireResult,
   PaginationOptions,
+  PaymentAttemptRange,
   PaymentUsagePair,
-  StorageRepository
+  ReconciliationOptions,
+  ReconciliationReport,
+  StorageRepository,
+  UsagePaginationOptions
 } from "../types.js";
 import { closeAnalyticsDb, getAnalyticsDb, runInAnalyticsTransaction } from "./store.js";
 
@@ -32,7 +42,8 @@ INSERT INTO usage_events (
   execution_source, execution_used_fallback, execution_fallback_reason,
   execution_latency_estimate_ms, execution_observed_duration_ms,
   execution_circuit_breaker_state, sponsorship_grant_id, policy_decision,
-  payment_source, sponsor_public_key, price_outlier, price_outlier_reason
+  payment_source, sponsor_public_key, price_outlier, price_outlier_reason,
+  payment_id
 ) VALUES (
   @id, @mode, @endpoint, @provider_id, @query_or_url, @price_usd, @network,
   @payment_status, @payment_kind, @payment_tx_hash, @asset, @pay_to_address, @amount,
@@ -40,7 +51,8 @@ INSERT INTO usage_events (
   @execution_source, @execution_used_fallback, @execution_fallback_reason,
   @execution_latency_estimate_ms, @execution_observed_duration_ms,
   @execution_circuit_breaker_state, @sponsorship_grant_id, @policy_decision,
-  @payment_source, @sponsor_public_key, @price_outlier, @price_outlier_reason
+  @payment_source, @sponsor_public_key, @price_outlier, @price_outlier_reason,
+  @payment_id
 )
 `;
 
@@ -63,7 +75,7 @@ function trimUsageEvents(database: Database.Database): void {
     DELETE FROM usage_events
     WHERE id IN (
       SELECT id FROM usage_events
-      ORDER BY created_at DESC
+      ORDER BY created_at DESC, id DESC
       LIMIT -1 OFFSET ${MAX_USAGE_EVENTS}
     );
   `);
@@ -190,19 +202,33 @@ export class SqliteStorageRepository implements StorageRepository {
     );
   }
 
-  async getUsageEvents(options?: PaginationOptions): Promise<UsageEvent[]> {
+  async getUsageEvents(options?: UsagePaginationOptions): Promise<UsageEvent[]> {
     return defer(() => {
       const database = getAnalyticsDb(this.dbPath);
       const limit = options?.limit ?? MAX_USAGE_EVENTS;
       const offset = options?.offset ?? 0;
 
-      const rows = database
-        .prepare(
-          `SELECT * FROM usage_events
-           ORDER BY created_at DESC
-           LIMIT ? OFFSET ?`
-        )
-        .all(limit, offset) as Record<string, unknown>[];
+      const rows = options?.cursor
+        ? (database
+            .prepare(
+              `SELECT * FROM usage_events
+               WHERE created_at < ? OR (created_at = ? AND id < ?)
+               ORDER BY created_at DESC, id DESC
+               LIMIT ?`
+            )
+            .all(
+              options.cursor.createdAt,
+              options.cursor.createdAt,
+              options.cursor.id,
+              limit
+            ) as Record<string, unknown>[])
+        : (database
+            .prepare(
+              `SELECT * FROM usage_events
+               ORDER BY created_at DESC, id DESC
+               LIMIT ? OFFSET ?`
+            )
+            .all(limit, offset) as Record<string, unknown>[]);
 
       return rows.map(rowToUsageEvent);
     });
@@ -221,6 +247,22 @@ export class SqliteStorageRepository implements StorageRepository {
            LIMIT ? OFFSET ?`
         )
         .all(limit, offset) as Record<string, unknown>[];
+
+      return rows.map(rowToPaymentAttempt);
+    });
+  }
+
+  async getPaymentAttemptsInRange(range: PaymentAttemptRange): Promise<PaymentAttempt[]> {
+    return defer(() => {
+      const database = getAnalyticsDb(this.dbPath);
+      const rows = database
+        .prepare(
+          `SELECT * FROM payment_attempts
+           WHERE created_at >= ? AND created_at <= ?
+           ORDER BY created_at DESC, id DESC
+           LIMIT ?`
+        )
+        .all(range.since, range.until, range.limit) as Record<string, unknown>[];
 
       return rows.map(rowToPaymentAttempt);
     });
@@ -253,6 +295,19 @@ export class SqliteStorageRepository implements StorageRepository {
     });
   }
 
+  async getDailySettledSpend(
+    options?: DailySettledSpendQueryOptions
+  ): Promise<DailySettledSpendByNetwork> {
+    return defer(() => {
+      const database = getAnalyticsDb(this.dbPath);
+      const paymentRows = database
+        .prepare(`SELECT * FROM payment_attempts ORDER BY created_at ASC`)
+        .all() as Record<string, unknown>[];
+
+      return buildDailySettledSpendByNetwork(paymentRows.map(rowToPaymentAttempt), options);
+    });
+  }
+
   async getSettlementDigest(): Promise<SettlementDigest> {
     return defer(() => {
       const database = getAnalyticsDb(this.dbPath);
@@ -261,6 +316,37 @@ export class SqliteStorageRepository implements StorageRepository {
         .all() as Record<string, unknown>[];
 
       return buildSettlementDigest(paymentRows.map(rowToPaymentAttempt));
+    });
+  }
+
+  async getReconciliationReport(options?: ReconciliationOptions): Promise<ReconciliationReport> {
+    return defer(() => {
+      // A diagnostic must never create a database or run startup migrations.
+      if (!existsSync(configuredDataDirectory())) {
+        throw new Error("Analytics data directory does not exist");
+      }
+      const database = new Database(resolveConfinedDataPath(this.dbPath), {
+        readonly: true,
+        fileMustExist: true
+      });
+      try {
+        return database.transaction(() => {
+          const usageRows = database
+            .prepare(`SELECT * FROM usage_events ORDER BY created_at DESC`)
+            .all() as Record<string, unknown>[];
+          const paymentRows = database
+            .prepare(`SELECT * FROM payment_attempts ORDER BY created_at DESC`)
+            .all() as Record<string, unknown>[];
+
+          return buildReconciliationReport({
+            usageEvents: usageRows.map(rowToUsageEvent),
+            paymentAttempts: paymentRows.map(rowToPaymentAttempt),
+            options
+          });
+        })();
+      } finally {
+        database.close();
+      }
     });
   }
 

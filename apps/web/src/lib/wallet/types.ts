@@ -1,6 +1,7 @@
 export type WalletStatus =
   | "disconnected"
   | "connecting"
+  | "reconnecting"
   | "connected"
   | "wrong-network"
   | "unsupported"

@@ -206,6 +206,165 @@ export type PaymentEvidenceGate = {
   receipt: Query402Receipt | null;
 };
 
+export type PaymentEvidenceObservationStatus =
+  "available" | "missing" | "conflict" | "stale" | "unknown";
+
+export interface PaymentEvidenceObservation {
+  id: string;
+  key: string;
+  label: string;
+  title: string;
+  name: string;
+  timestamp: string | null;
+  time: string | null;
+  at: string | null;
+  value: string | null;
+  status: PaymentEvidenceObservationStatus;
+  state: PaymentEvidenceObservationStatus;
+  kind: PaymentEvidenceObservationStatus;
+  detail: string;
+  description: string;
+  note: string;
+  fresh: boolean;
+  isFresh: boolean;
+  stale: boolean;
+}
+
+export type PaymentEvidenceTimelineEntry = PaymentEvidenceObservation;
+export type EvidenceObservation = PaymentEvidenceObservation;
+export type TimelineObservation = PaymentEvidenceObservation;
+
+/**
+ * Derive ordered observations from a public receipt using shared freshness
+ * helpers. Missing times and conflicting chronology are labeled explicitly.
+ * Settlement is never inferred from a successful query result.
+ */
+export function buildPaymentEvidenceTimeline(
+  receipt: Query402Receipt | null | undefined,
+  now: Date | number = Date.now(),
+  maxAgeMs = DEFAULT_TIMESTAMP_MAX_AGE_MS
+): PaymentEvidenceObservation[] {
+  const observations: PaymentEvidenceObservation[] = [];
+  if (!receipt) {
+    return observations;
+  }
+
+  const resultTs = receipt.resultTimestamp;
+  const generatedTs = receipt.generatedAt;
+  const resultFresh = isFreshTimestamp(resultTs, now, maxAgeMs);
+  const generatedFresh = isFreshTimestamp(generatedTs, now, maxAgeMs);
+
+  const resultMissing = parseTimestampShared(resultTs) === null;
+  const generatedMissing = parseTimestampShared(generatedTs) === null;
+
+  const makeObs = (
+    id: string,
+    label: string,
+    timestamp: string | null,
+    status: PaymentEvidenceObservationStatus,
+    detail: string,
+    fresh: boolean
+  ): PaymentEvidenceObservation => ({
+    id,
+    key: id,
+    label,
+    title: label,
+    name: label,
+    timestamp,
+    time: timestamp,
+    at: timestamp,
+    value: timestamp,
+    status,
+    state: status,
+    kind: status,
+    detail,
+    description: detail,
+    note: detail,
+    fresh,
+    isFresh: fresh,
+    stale: !fresh
+  });
+
+  observations.push(
+    makeObs(
+      "result-produced",
+      "Result produced",
+      resultMissing ? null : resultTs,
+      resultMissing ? "missing" : resultFresh ? "available" : "stale",
+      resultMissing
+        ? "Result time is missing; cannot establish when the result was produced."
+        : resultFresh
+          ? "Result timestamp is within the freshness window."
+          : "Result timestamp is stale or outside the freshness window.",
+      resultFresh
+    )
+  );
+
+  observations.push(
+    makeObs(
+      "receipt-generated",
+      "Receipt generated",
+      generatedMissing ? null : generatedTs,
+      generatedMissing ? "missing" : generatedFresh ? "available" : "stale",
+      generatedMissing
+        ? "Receipt generation time is missing."
+        : generatedFresh
+          ? "Receipt generation timestamp is within the freshness window."
+          : "Receipt generation timestamp is stale or outside the freshness window.",
+      generatedFresh
+    )
+  );
+
+  // Conflicting chronology: receipt generated before result produced.
+  const resultMs = parseTimestampShared(resultTs);
+  const generatedMs = parseTimestampShared(generatedTs);
+  if (resultMs !== null && generatedMs !== null && generatedMs < resultMs) {
+    observations.push(
+      makeObs(
+        "chronology-conflict",
+        "Conflicting chronology",
+        generatedTs,
+        "conflict",
+        "Receipt was generated before the result timestamp; clock skew or conflicting chronology.",
+        false
+      )
+    );
+  }
+
+  // Payment status is reported as known/unknown without inferring settlement.
+  const paymentStatus = receipt.payment.status;
+  observations.push(
+    makeObs(
+      "payment-status",
+      "Payment status",
+      generatedMissing ? null : generatedTs,
+      paymentStatus ? "available" : "unknown",
+      paymentStatus
+        ? `Known payment status: ${paymentStatus}. A successful query does not imply settlement.`
+        : "Payment status is unknown; not inferred from a successful query.",
+      generatedFresh
+    )
+  );
+
+  // Order observations by timestamp ascending, missing last.
+  observations.sort((a, b) => {
+    const aMs = parseTimestampShared(a.timestamp);
+    const bMs = parseTimestampShared(b.timestamp);
+    if (aMs === null && bMs === null) return 0;
+    if (aMs === null) return 1;
+    if (bMs === null) return -1;
+    return aMs - bMs;
+  });
+
+  return observations;
+}
+
+function parseTimestampShared(value: unknown): number | null {
+  if (typeof value !== "string" || value.trim().length === 0) return null;
+  const parsed = Date.parse(value);
+  return Number.isFinite(parsed) ? parsed : null;
+}
+
 /**
  * Gate for the payment evidence banner: the receipt must validate and the
  * shared freshness check must say the proof is still current.
