@@ -168,14 +168,18 @@ export function assertRequestMatchesEvidence(req: Request, evidence: PaymentEvid
   assertPriceMatchesProvider(evidence);
 }
 
-export function buildEvidenceFromRequirements(input: {
+interface BuildEvidenceFromRequirementsInput {
   req: Request;
   requirements: PaymentRequirements;
   paymentPayload?: PaymentPayload;
+  failure?: string;
   verifyResult?: VerifyResponse;
   settleResult?: SettleResponse;
-  failure?: string;
-}): PaymentEvidence {
+}
+
+export function buildEvidenceFromRequirements(
+  input: BuildEvidenceFromRequirementsInput
+): PaymentEvidence {
   const mode = routeModeFromPath(input.req.path);
   const providerId = getProviderFromRequest(input.req);
   if (!mode || typeof providerId !== "string") {
@@ -372,7 +376,8 @@ export async function persistPaymentEvidence(
       payerPublicKey: evidence.payer,
       traceId: record.traceId,
       createdAt: now,
-      latencyMs: record.latencyMs
+      latencyMs: record.latencyMs,
+      paymentId: payment.id
     };
 
     await persistPaymentAndUsage({ payment, usage });

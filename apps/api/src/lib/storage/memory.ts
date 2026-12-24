@@ -7,13 +7,17 @@ import type {
 } from "@query402/shared";
 import { buildDailySettledSpendByNetwork } from "../analytics-daily-spend.js";
 import { MAX_PAYMENT_ATTEMPTS, MAX_USAGE_EVENTS } from "./constants.js";
+import { buildReconciliationReport } from "./reconcile.js";
 import { buildAnalyticsSummary } from "./serialization.js";
 import type {
   AnalyticsQueryOptions,
   DailySettledSpendQueryOptions,
   IdempotencyAcquireResult,
   PaginationOptions,
+  PaymentAttemptRange,
   PaymentUsagePair,
+  ReconciliationOptions,
+  ReconciliationReport,
   StorageRepository
 } from "./types.js";
 
@@ -122,6 +126,17 @@ export class InMemoryStorageRepository implements StorageRepository {
     return this.payments.slice(offset, offset + limit);
   }
 
+  async getPaymentAttemptsInRange(range: PaymentAttemptRange): Promise<PaymentAttempt[]> {
+    return this.payments
+      .filter((payment) => payment.createdAt >= range.since && payment.createdAt <= range.until)
+      .sort(
+        (a, b) =>
+          (a.createdAt === b.createdAt ? 0 : a.createdAt < b.createdAt ? 1 : -1) ||
+          (a.id < b.id ? 1 : a.id > b.id ? -1 : 0)
+      )
+      .slice(0, range.limit);
+  }
+
   async getAnalyticsSummary(options?: AnalyticsQueryOptions): Promise<AnalyticsSummary> {
     return buildAnalyticsSummary(this.usage, this.payments, options);
   }
@@ -134,6 +149,14 @@ export class InMemoryStorageRepository implements StorageRepository {
 
   async getSettlementDigest(): Promise<SettlementDigest> {
     return buildSettlementDigest(this.payments);
+  }
+
+  async getReconciliationReport(options?: ReconciliationOptions): Promise<ReconciliationReport> {
+    return buildReconciliationReport({
+      usageEvents: this.usage,
+      paymentAttempts: this.payments,
+      options
+    });
   }
 
   private purgeExpiredIdempotency(key: string): void {

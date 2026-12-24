@@ -107,7 +107,9 @@ export function buildDailySettledSpendByNetwork(
     assertValidDay(options.to, "to");
   }
 
-  const maxDays = Math.max(1, Math.floor(options.maxDays ?? DEFAULT_DAILY_SPEND_MAX_DAYS));
+  const maxDays = Number.isFinite(options.maxDays)
+    ? Math.min(DEFAULT_DAILY_SPEND_MAX_DAYS, Math.max(1, Math.floor(options.maxDays!)))
+    : DEFAULT_DAILY_SPEND_MAX_DAYS;
 
   // Classify attempts first so we can bound the window from valid days.
   const dayStates = new Map<string, DayState>();

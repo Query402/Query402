@@ -7,6 +7,7 @@ import type {
   UsageEvent,
   PrivacySafeAnalyticsResponse,
   DetailedAnalyticsResponse,
+  PaymentFailureBreakdown,
   QueryMode,
   PaymentSource,
   ProviderExecutionMetadata,
@@ -16,7 +17,9 @@ import type {
   PaginationOptions,
   AnalyticsQueryOptions,
   DailySettledSpendQueryOptions,
-  PaymentUsagePair
+  PaymentUsagePair,
+  ReconciliationOptions,
+  ReconciliationReport
 } from "./storage/types.js";
 import { getStorageRepository } from "./storage/index.js";
 import {
@@ -24,6 +27,11 @@ import {
   getDetailedAnalytics,
   getAnalyticsConfig
 } from "./analytics-service.js";
+import {
+  FAILURE_SAMPLE_LIMIT,
+  buildPaymentFailureBreakdown,
+  failureWindow
+} from "./payment-failure-breakdown.js";
 import { getProviderById } from "./pricing.js";
 import { config, requirePayToAddress } from "./config.js";
 import {
@@ -172,6 +180,12 @@ export async function getSettlementDigest(): Promise<SettlementDigest> {
   return getStorageRepository().getSettlementDigest();
 }
 
+export async function getReconciliationReport(
+  options?: ReconciliationOptions
+): Promise<ReconciliationReport> {
+  return getStorageRepository().getReconciliationReport(options);
+}
+
 export async function getDailySettledSpend(options?: DailySettledSpendQueryOptions) {
   return getStorageRepository().getDailySettledSpend(options);
 }
@@ -233,26 +247,47 @@ export async function updateUsageEventsByPaymentId(
 }
 
 /**
+ * Payment failures over the last `windowHours`, by provider, payment source and error code.
+ * Read from the storage repository, so it works on both the memory and the SQLite backend.
+ */
+export async function getPaymentFailureBreakdownData(
+  windowHours: number,
+  now: Date = new Date()
+): Promise<PaymentFailureBreakdown> {
+  const window = failureWindow(windowHours, now);
+  const attempts = await getStorageRepository().getPaymentAttemptsInRange({
+    ...window,
+    limit: FAILURE_SAMPLE_LIMIT
+  });
+  return buildPaymentFailureBreakdown(attempts, window);
+}
+
+function readDb(): { usage: UsageEvent[]; payments: PaymentAttempt[] } {
+  return {
+    usage: [],
+    payments: []
+  };
+}
+
+/**
  * Get public analytics - privacy-safe, paginated, no sensitive data
  */
-export async function getPublicAnalyticsData(
+export function getPublicAnalyticsData(
   cursor?: string,
   limit?: number
-): Promise<PrivacySafeAnalyticsResponse> {
-  const repo = getStorageRepository();
-  const [usage, payments] = await Promise.all([repo.getUsageEvents(), repo.getPaymentAttempts()]);
-  return getPublicAnalytics(usage, payments, { cursor, limit });
+): PrivacySafeAnalyticsResponse {
+  const db = readDb();
+  return getPublicAnalytics(db.usage, db.payments, { cursor, limit });
 }
 
 /**
  * Get detailed analytics - for authorized endpoints only
  * Still redacts sensitive fields but includes more data
  */
-export async function getDetailedAnalyticsData(
+export function getDetailedAnalyticsData(
   cursor?: string,
   limit?: number
-): Promise<DetailedAnalyticsResponse> {
-  const repo = getStorageRepository();
-  const [usage, payments] = await Promise.all([repo.getUsageEvents(), repo.getPaymentAttempts()]);
-  return getDetailedAnalytics(usage, payments, { cursor, limit });
+): DetailedAnalyticsResponse {
+  const db = readDb();
+  return getDetailedAnalytics(db.usage, db.payments, { cursor, limit });
 }

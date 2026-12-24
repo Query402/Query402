@@ -164,6 +164,7 @@ Requires x402 payment protocol (similar to other /x402/* endpoints).
 
 - `cursor` (optional): Base64-encoded cursor for pagination
 - `limit` (optional): Number of records to return (1-100, default: 20)
+- `failureWindowHours` (optional): Look-back for `paymentFailures`, a whole number of hours from 1 to 2160 (the 90-day retention period), default 24. Anything else is a 400.
 
 **Response:**
 
@@ -184,7 +185,8 @@ interface DetailedAnalyticsResponse {
     latencyMs: number;
     traceId: string;
   }>;
-    pagination: CursorPaginationMeta;
+  pagination: CursorPaginationMeta;
+  paymentFailures: PaymentFailureBreakdown; // see below
 }
 ```
 
@@ -199,6 +201,52 @@ The same aggregate is available from both storage backends through `StorageRepos
 
 
 **Note:** Full payer addresses and raw payment payloads are never exposed, even in this endpoint.
+
+### Payment failure breakdown (`paymentFailures`)
+
+Helps operators tell a provider that keeps failing from isolated declines. It counts payment attempts created in the last `failureWindowHours` (newest 500 at most), grouped by provider and payment source, with failures counted by error code inside each group.
+
+```typescript
+interface PaymentFailureBreakdown {
+  window: { since: string; until: string }; // ISO-8601 UTC, both ends inclusive
+  sampleLimit: number; // 500
+  truncated: boolean; // the window held at least sampleLimit attempts; older ones are not counted
+  lowSampleThreshold: number; // 10
+  live: PaymentFailureSection; // real payment traffic
+  demo: PaymentFailureSection; // demo traffic, never mixed into live
+}
+
+interface PaymentFailureSection {
+  attempts: number;
+  failures: number;
+  failureRate: number | null; // failures / attempts to 4 places; null with no attempts
+  groups: Array<{
+    provider: string;
+    source: "sponsored" | "wallet" | "demo" | "legacy";
+    attempts: number; // the sample size
+    failures: number;
+    failureRate: number | null;
+    lowSample: boolean; // attempts < lowSampleThreshold: weak evidence
+    errorCodes: Record<ErrorCode | "unknown", number>; // every code is always present
+  }>; // most failures first, then provider, then source
+}
+```
+
+- A failure is an attempt whose status is `failed`; `verified` and `settled` attempts count as successes. An attempt is demo traffic when its status is `demo-paid`, its source is `demo` or its evidence kind is `demo`.
+- `source: "legacy"` covers attempts saved before payment sources existed, or with a value this build does not know.
+- `errorCodes` counts the shared paid-route codes (`payment_required`, `payment_failed`, `payment_invalid`, `provider_error`, `internal_error`, `validation_error`, `rate_limited`, `unauthorized`). A missing or unrecognised code is counted under `unknown`, so the buckets always add up to `failures`.
+- Only counts, ids from fixed lists, provider ids and rates are returned. The free-text `error`, facilitator results, payer keys and transaction hashes are never read. The endpoint keeps its existing x402 payment gate.
+- Both storage backends (`memory` and `sqlite`) answer the same range query (`getPaymentAttemptsInRange`: inclusive bounds, newest first, ties by id), so the result does not depend on the backend.
+
+Example (six live attempts and one demo attempt in the window, one failure outside it):
+
+```
+live: 6 attempts, 4 failures, rate 0.6667
+  news.fast / wallet: 2/2 rate=1 lowSample=true {"provider_error":2}
+  news.fast / legacy: 1/1 rate=1 lowSample=true {"unknown":1}
+  search.basic / wallet: 1/3 rate=0.3333 lowSample=true {"payment_failed":1}
+demo: 1 attempts, 0 failures
+```
 
 ## Settlement Status Definitions
 

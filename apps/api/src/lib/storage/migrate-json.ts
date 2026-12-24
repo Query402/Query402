@@ -8,6 +8,7 @@ import { closeAnalyticsDb, getAnalyticsDb, runInAnalyticsTransaction } from "./s
 import { resolveApiDataPath } from "./paths.js";
 
 const usageEventSchema = z.object({
+  paymentId: z.string().optional(),
   id: z.string().min(1),
   mode: z.enum(["search", "news", "scrape"]),
   endpoint: z.string().min(1),
@@ -143,12 +144,12 @@ INSERT OR IGNORE INTO usage_events (
   id, mode, endpoint, provider_id, query_or_url, price_usd, network,
   payment_status, payment_kind, payment_tx_hash, asset, pay_to_address, amount,
   facilitator_url, payer_public_key, trace_id, created_at, latency_ms,
-  sponsorship_grant_id, policy_decision, payment_source, sponsor_public_key
+  sponsorship_grant_id, policy_decision, payment_source, sponsor_public_key, payment_id
 ) VALUES (
   @id, @mode, @endpoint, @provider_id, @query_or_url, @price_usd, @network,
   @payment_status, @payment_kind, @payment_tx_hash, @asset, @pay_to_address, @amount,
   @facilitator_url, @payer_public_key, @trace_id, @created_at, @latency_ms,
-  @sponsorship_grant_id, @policy_decision, @payment_source, @sponsor_public_key
+  @sponsorship_grant_id, @policy_decision, @payment_source, @sponsor_public_key, @payment_id
 )
 `;
 
@@ -157,12 +158,12 @@ INSERT OR IGNORE INTO payment_attempts (
   id, endpoint, provider_id, amount_usd, network, asset, amount, evidence_kind,
   payer_public_key, pay_to_address, facilitator_url, status, transaction_hash,
   facilitator_result, error, created_at, sponsorship_grant_id, policy_decision,
-  payment_source, sponsor_public_key
+  payment_source, sponsor_public_key, payment_id
 ) VALUES (
   @id, @endpoint, @provider_id, @amount_usd, @network, @asset, @amount, @evidence_kind,
   @payer_public_key, @pay_to_address, @facilitator_url, @status, @transaction_hash,
   @facilitator_result, @error, @created_at, @sponsorship_grant_id, @policy_decision,
-  @payment_source, @sponsor_public_key
+  @payment_source, @sponsor_public_key, @payment_id
 )
 `;
 
@@ -346,8 +347,8 @@ function recordSkip(
   table: LegacyImportTable,
   index: number,
   reasonCode: LegacySkipReasonCode,
-  detail: string,
-  id: string | undefined,
+  _detail: string,
+  _id: string | undefined,
   preview: LegacyMigrationPreviewTable
 ): void {
   preview.skipped += 1;
@@ -362,9 +363,8 @@ function recordSkip(
     preview.examples.push({
       table,
       index,
-      id,
       reasonCode,
-      detail: truncateDetail(detail)
+      detail: truncateDetail(isInvalidReason(reasonCode) ? "Invalid record" : "Duplicate record")
     });
   } else {
     preview.examplesTruncated = true;
