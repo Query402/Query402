@@ -14,9 +14,20 @@ export {
   formatMigrationResult,
   migrateLegacyJsonToSqlite,
   parseLegacyDbJson,
+  previewLegacyJsonMigration,
   readLegacyDbJson
 } from "./migrate-json.js";
-export type { JsonMigrationOptions, JsonMigrationResult, LegacyDbJson } from "./migrate-json.js";
+export type {
+  JsonMigrationOptions,
+  JsonMigrationResult,
+  LegacyDbJson,
+  LegacyImportReasonCode,
+  LegacyImportTable,
+  LegacyMigrationPreview,
+  LegacyMigrationPreviewExample,
+  LegacyMigrationPreviewTable,
+  LegacySkipReasonCode
+} from "./migrate-json.js";
 
 let repository: StorageRepository | null = null;
 

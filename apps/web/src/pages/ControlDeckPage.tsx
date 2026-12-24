@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import type { ProviderDefinition, QueryMode, SponsorshipPreview } from "@query402/shared";
+import type { QueryMode, SponsorshipPreview } from "@query402/shared";
 import {
   Activity,
   AlertCircle,
@@ -52,7 +52,16 @@ import {
   resolveComparisonFocus,
   transferProviderSelection
 } from "../lib/providerComparison.js";
-import { formatFreshTimestamp, isFreshTimestamp } from "../lib/freshness.js";
+import SourceDirectory from "../components/SourceDirectory.js";
+import {
+  DEFAULT_TIMESTAMP_MAX_AGE_MS,
+  DashboardFreshness,
+  freshnessStatusLabel,
+  formatFreshTimestamp,
+  isFreshTimestamp,
+  type DashboardFreshnessSnapshot
+} from "../lib/freshness.js";
+import { fetchCatalog, type CatalogResponse } from "../lib/catalog.js";
 
 const modeLabels: Record<QueryMode, string> = {
   search: "Search",
@@ -151,15 +160,10 @@ export default function ControlDeckPage() {
   }, [walletMachine]);
   const [queryInput, setQueryInput] = useState("latest stellar x402 updates");
   const [urlInput, setUrlInput] = useState("https://developers.stellar.org");
-  const [providers, setProviders] = useState<ProviderDefinition[]>([]);
   const [selectedProvider, setSelectedProvider] = useState<string>(modeDefaultProvider.search);
   const [comparisonFocusId, setComparisonFocusId] = useState<string | null>(null);
   const [comparisonAnnouncement, setComparisonAnnouncement] = useState("");
   const [result, setResult] = useState<PaidQueryResponse | null>(null);
-  const [analytics, setAnalytics] = useState<AnalyticsResponse | null>(null);
-  const [privacySafeAnalytics, setPrivacySafeAnalytics] =
-    useState<PrivacySafeAnalyticsResponse | null>(null);
-  const [isAnalyticsLoading, setIsAnalyticsLoading] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [sponsorshipEnabled, setSponsorshipEnabled] = useState(false);
@@ -176,6 +180,32 @@ export default function ControlDeckPage() {
   const [budgetGateDecision, setBudgetGateDecision] = useState(
     () => budgetGateRef.current.decision
   );
+
+  const apiBaseUrl = API_BASE_URL;
+  const freshness = useMemo(
+    () => new DashboardFreshness({ staleAfterMs: DEFAULT_TIMESTAMP_MAX_AGE_MS }),
+    [apiBaseUrl]
+  );
+  const [, setFreshnessVersion] = useState(0);
+
+  useEffect(() => {
+    return freshness.subscribe(() => setFreshnessVersion((version) => version + 1));
+  }, [freshness]);
+
+  // A new API endpoint gets a clean tracker; unmount releases every stale timer.
+  useEffect(() => {
+    freshness.reset();
+    return () => freshness.dispose();
+  }, [freshness, apiBaseUrl]);
+
+  const catalogSnapshot = freshness.get<CatalogResponse>("catalog");
+  const analyticsSnapshot = freshness.get<AnalyticsResponse>("analytics");
+  const privacySnapshot = freshness.get<PrivacySafeAnalyticsResponse>("privacyAnalytics");
+
+  const providers = useMemo(() => catalogSnapshot.data?.providers ?? [], [catalogSnapshot.data]);
+  const analytics = analyticsSnapshot.data;
+  const privacySafeAnalytics = privacySnapshot.data;
+  const isAnalyticsLoading = analyticsSnapshot.isLoading || privacySnapshot.isLoading;
 
   const modeProviders = useMemo(
     () => providers.filter((provider) => provider.category === mode && provider.enabled),
@@ -284,29 +314,43 @@ export default function ControlDeckPage() {
     walletMachine.disconnect();
   }
 
-  async function refreshMetrics() {
-    setIsAnalyticsLoading(true);
+  async function loadCatalog() {
+    const requestId = freshness.begin("catalog");
     try {
-      const data = await fetchJson<AnalyticsResponse>(`${API_BASE_URL}/api/analytics`);
-      setAnalytics(data);
-
-      // Fetch privacy-safe analytics
-      try {
-        const privacySafeData = await fetchJson<PrivacySafeAnalyticsResponse>(
-          `${API_BASE_URL}/api/v1/analytics?limit=5`
-        );
-        setPrivacySafeAnalytics(privacySafeData);
-      } catch (analyticsError) {
-        // Silently fail to fetch privacy-safe analytics if endpoint not available
-        console.warn("Could not fetch privacy-safe analytics", analyticsError);
-      }
-    } finally {
-      setIsAnalyticsLoading(false);
+      const { catalog } = await fetchCatalog({ apiBaseUrl });
+      freshness.succeed("catalog", requestId, catalog);
+    } catch (catalogError) {
+      freshness.fail("catalog", requestId, catalogError);
     }
   }
 
-  const showAnalyticsSkeleton =
-    isAnalyticsLoading && analytics === null && privacySafeAnalytics === null;
+  async function loadAnalytics() {
+    const requestId = freshness.begin("analytics");
+    try {
+      const data = await fetchJson<AnalyticsResponse>(`${apiBaseUrl}/api/analytics`);
+      freshness.succeed("analytics", requestId, data);
+    } catch (analyticsError) {
+      freshness.fail("analytics", requestId, analyticsError);
+    }
+  }
+
+  async function loadPrivacyAnalytics() {
+    const requestId = freshness.begin("privacyAnalytics");
+    try {
+      const data = await fetchJson<PrivacySafeAnalyticsResponse>(
+        `${apiBaseUrl}/api/v1/analytics?limit=5`
+      );
+      freshness.succeed("privacyAnalytics", requestId, data);
+    } catch (analyticsError) {
+      freshness.fail("privacyAnalytics", requestId, analyticsError);
+    }
+  }
+
+  async function refreshMetrics() {
+    await Promise.all([loadAnalytics(), loadPrivacyAnalytics()]);
+  }
+
+  const showAnalyticsSkeleton = isAnalyticsLoading && analytics === null;
   const hasUsageHistory = (analytics?.totalQueries ?? 0) > 0;
 
   type ReceiptFeedback = { kind: "copied" | "downloaded"; at: number } | null;
@@ -369,20 +413,38 @@ export default function ControlDeckPage() {
 
   useEffect(() => {
     async function bootstrap() {
-      const [providersResponse, sponsorshipActive, health] = await Promise.all([
-        fetchJson<{ providers: ProviderDefinition[] }>(`${API_BASE_URL}/api/providers`),
-        fetchSponsorshipEnabled(API_BASE_URL),
-        fetchHealth(API_BASE_URL)
+      // Independent sources settle independently: a catalog failure must not
+      // block health or sponsorship, and vice versa.
+      const [, sponsorshipResult, healthResult] = await Promise.allSettled([
+        loadCatalog(),
+        fetchSponsorshipEnabled(apiBaseUrl),
+        fetchHealth(apiBaseUrl)
       ]);
-      setProviders(providersResponse.providers);
+
       setSelectedProvider(modeDefaultProvider.search);
-      setSponsorshipEnabled(sponsorshipActive);
-      setDemoMode(health.demoMode ?? false);
-      setHealthDiagnostics({
-        network: health.network ?? health.diagnostics?.network,
-        payToConfigured: health.diagnostics?.payToConfigured ?? false,
-        payToAddress: health.diagnostics?.payToAddress
-      });
+
+      if (sponsorshipResult.status === "fulfilled") {
+        setSponsorshipEnabled(sponsorshipResult.value);
+      } else {
+        console.warn("Could not fetch sponsorship status", sponsorshipResult.reason);
+      }
+
+      if (healthResult.status === "fulfilled") {
+        const health = healthResult.value;
+        setDemoMode(health.demoMode ?? false);
+        setHealthDiagnostics({
+          network: health.network ?? health.diagnostics?.network,
+          payToConfigured: health.diagnostics?.payToConfigured ?? false,
+          payToAddress: health.diagnostics?.payToAddress
+        });
+      } else {
+        setError(
+          healthResult.reason instanceof Error
+            ? healthResult.reason.message
+            : "Failed to load API health"
+        );
+      }
+
       await refreshMetrics();
     }
 
@@ -710,6 +772,13 @@ export default function ControlDeckPage() {
             </p>
           </div>
 
+          <FreshnessPill
+            label="Catalog"
+            snapshot={catalogSnapshot}
+            onRetry={loadCatalog}
+            retryLabel="Retry catalog"
+          />
+
           <div className="provider-strip">
             {modeProviders.length === 0 ? (
               <p className="empty-note" style={{ margin: "1rem" }}>
@@ -986,6 +1055,11 @@ export default function ControlDeckPage() {
                   </div>
                 </div>
 
+                <SourceDirectory
+                  key={`${result.result.traceId}-${result.result.timestamp}`}
+                  items={result.result.items}
+                />
+
                 <div className="item-stack">
                   {result.result.items.map((item) => (
                     <article key={`${item.url}-${item.title}`}>
@@ -1010,6 +1084,20 @@ export default function ControlDeckPage() {
               <span>Total spend (legacy)</span>
             </div>
           </div>
+
+          <FreshnessPill
+            label="Analytics"
+            snapshot={analyticsSnapshot}
+            onRetry={loadAnalytics}
+            retryLabel="Retry analytics"
+          />
+
+          <FreshnessPill
+            label="Privacy analytics"
+            snapshot={privacySnapshot}
+            onRetry={loadPrivacyAnalytics}
+            retryLabel="Retry privacy analytics"
+          />
 
           {/* Privacy-safe Analytics Section */}
           {privacySafeAnalytics && (
@@ -1254,6 +1342,42 @@ export default function ControlDeckPage() {
           </div>
         </aside>
       </main>
+    </div>
+  );
+}
+
+function FreshnessPill(props: {
+  label: string;
+  snapshot: DashboardFreshnessSnapshot<unknown>;
+  onRetry: () => void;
+  retryLabel: string;
+}) {
+  const { snapshot } = props;
+  const tone = snapshot.isUnavailable
+    ? "unavailable"
+    : snapshot.isStale
+      ? "stale"
+      : snapshot.isLoading
+        ? "loading"
+        : "ready";
+
+  return (
+    <div
+      className={`freshness-pill freshness-pill--${tone}`}
+      data-testid={`freshness-${props.label.toLowerCase().replace(/\s+/g, "-")}`}
+    >
+      <span className="freshness-pill-label">{props.label}</span>
+      <span className="freshness-pill-status">{freshnessStatusLabel(snapshot)}</span>
+      {snapshot.error ? (
+        <span className="freshness-pill-error" title={snapshot.error}>
+          error
+        </span>
+      ) : null}
+      {snapshot.isStale || snapshot.isUnavailable || snapshot.error ? (
+        <button type="button" className="freshness-retry" onClick={props.onRetry}>
+          {props.retryLabel}
+        </button>
+      ) : null}
     </div>
   );
 }

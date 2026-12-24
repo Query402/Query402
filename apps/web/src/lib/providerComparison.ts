@@ -428,6 +428,9 @@ export function transferProviderSelection(input: {
   if (!row) {
     throw new Error(`Provider "${input.providerId}" is not part of the ${input.mode} comparison`);
   }
+  if (row.enabled === false) {
+    throw new Error(`Provider "${input.providerId}" is disabled and cannot be selected`);
+  }
 
   input.onSelect(row.id);
 

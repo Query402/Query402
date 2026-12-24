@@ -452,6 +452,26 @@ describe("transferProviderSelection", () => {
     );
   });
 
+  test("refuses a disabled provider", () => {
+    const rows = buildProviderComparison(
+      [searchProvider(), searchProvider({ id: "search.off", enabled: false })],
+      "search"
+    ).rows;
+
+    assert.throws(
+      () =>
+        transferProviderSelection({
+          rows,
+          mode: "search",
+          providerId: "search.off",
+          onSelect: () => {
+            throw new Error("must not be called");
+          }
+        }),
+      /is disabled and cannot be selected/
+    );
+  });
+
   test("builds stable DOM ids for option elements", () => {
     assert.equal(comparisonOptionId("search.basic"), "provider-compare-option-search.basic");
     assert.equal(comparisonOptionId("search:weird id"), "provider-compare-option-search:weird-id");

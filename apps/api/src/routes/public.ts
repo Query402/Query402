@@ -18,6 +18,16 @@ import { buildUsageEventsCsv } from "../lib/analytics-csv.js";
 
 export const publicRouter = Router();
 
+// Conditional GET is a catalog-only feature. Dropping the validator on other
+// public routes prevents Express's automatic ETag handling from turning an
+// unrelated request (for example If-None-Match: *) into a 304.
+publicRouter.use((req, _res, next) => {
+  if (req.path !== "/api/catalog") {
+    delete req.headers["if-none-match"];
+  }
+  next();
+});
+
 function checkOverLimit(val: unknown): boolean {
   if (val === undefined || val === null || val === "") return false;
   const num = Number(val);
@@ -43,6 +53,38 @@ const analyticsQuerySchema = z.object({
 const analyticsCsvExportQuerySchema = z.object({
   limit: z.coerce.number().int().min(1).max(MAX_EXPORT_SIZE).optional()
 });
+
+function stripWeakEtag(value: string): string {
+  return value
+    .trim()
+    .replace(/^W\//, "")
+    .replace(/^"(.*)"$/, "$1");
+}
+
+/**
+ * Evaluate If-None-Match for the catalog only. Weak and strong tags compare
+ * by revision value because the revision is a content hash.
+ */
+export function ifNoneMatchMatches(
+  header: string | string[] | undefined,
+  revision: string
+): boolean {
+  if (!header) {
+    return false;
+  }
+
+  const values = Array.isArray(header) ? header : [header];
+  for (const value of values) {
+    for (const candidate of value.split(",")) {
+      const trimmed = candidate.trim();
+      if (trimmed === "*" || stripWeakEtag(trimmed) === revision) {
+        return true;
+      }
+    }
+  }
+
+  return false;
+}
 
 publicRouter.get("/health", (_req, res) => {
   res.json({
@@ -97,9 +139,18 @@ publicRouter.get("/api/providers", (_req, res) => {
   res.json({ providers: getSortedProviders() });
 });
 
-publicRouter.get("/api/catalog", (_req, res) => {
+publicRouter.get("/api/catalog", (req, res) => {
+  const catalog = getCatalog();
+  const etag = `"${catalog.revision}"`;
+
   res.set("Cache-Control", "no-store");
-  res.json(getCatalog());
+  res.set("ETag", etag);
+
+  if (ifNoneMatchMatches(req.headers["if-none-match"], catalog.revision)) {
+    return res.status(304).end();
+  }
+
+  res.json(catalog);
 });
 
 publicRouter.get("/api/matrix", (_req, res) => {
