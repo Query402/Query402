@@ -1,3 +1,4 @@
+import { existsSync } from "node:fs";
 import { afterEach, describe, expect, it } from "vitest";
 import type { PaymentAttempt, UsageEvent } from "@query402/shared";
 import { createInMemoryStorageRepository } from "./memory.js";
@@ -172,6 +173,17 @@ describe("reconciliation diagnostic", () => {
       expect(example).not.toHaveProperty("payerPublicKey");
       expect(example).not.toHaveProperty("transactionHash");
       expect(example).not.toHaveProperty("facilitatorResult");
+    }
+  });
+
+  it("does not create a missing database when reporting", async () => {
+    const missing = dbPath + ".missing";
+    const repository = createSqliteStorageRepository(missing);
+    try {
+      await expect(repository.getReconciliationReport()).rejects.toThrow();
+      expect(existsSync(missing)).toBe(false);
+    } finally {
+      repository.close();
     }
   });
 

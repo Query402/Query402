@@ -1,4 +1,6 @@
-import type Database from "better-sqlite3";
+import Database from "better-sqlite3";
+import { existsSync } from "node:fs";
+import { configuredDataDirectory, resolveConfinedDataPath } from "../paths.js";
 import type {
   AnalyticsSummary,
   PaymentAttempt,
@@ -271,19 +273,32 @@ export class SqliteStorageRepository implements StorageRepository {
 
   async getReconciliationReport(options?: ReconciliationOptions): Promise<ReconciliationReport> {
     return defer(() => {
-      const database = getAnalyticsDb(this.dbPath);
-      const usageRows = database
-        .prepare(`SELECT * FROM usage_events ORDER BY created_at DESC`)
-        .all() as Record<string, unknown>[];
-      const paymentRows = database
-        .prepare(`SELECT * FROM payment_attempts ORDER BY created_at DESC`)
-        .all() as Record<string, unknown>[];
-
-      return buildReconciliationReport({
-        usageEvents: usageRows.map(rowToUsageEvent),
-        paymentAttempts: paymentRows.map(rowToPaymentAttempt),
-        options
+      // A diagnostic must never create a database or run startup migrations.
+      if (!existsSync(configuredDataDirectory())) {
+        throw new Error("Analytics data directory does not exist");
+      }
+      const database = new Database(resolveConfinedDataPath(this.dbPath), {
+        readonly: true,
+        fileMustExist: true
       });
+      try {
+        return database.transaction(() => {
+          const usageRows = database
+            .prepare(`SELECT * FROM usage_events ORDER BY created_at DESC`)
+            .all() as Record<string, unknown>[];
+          const paymentRows = database
+            .prepare(`SELECT * FROM payment_attempts ORDER BY created_at DESC`)
+            .all() as Record<string, unknown>[];
+
+          return buildReconciliationReport({
+            usageEvents: usageRows.map(rowToUsageEvent),
+            paymentAttempts: paymentRows.map(rowToPaymentAttempt),
+            options
+          });
+        })();
+      } finally {
+        database.close();
+      }
     });
   }
 

@@ -91,14 +91,14 @@ export function findLeaks(content, includedLines) {
 
     // 7. Raw Transaction Hash. Catalog revisions are SHA-256 values, not
     // payment hashes, so allow the exact value of a revision/ETag field.
-    const catalogHashes = new Set(
+    const catalogOffsets = new Set(
       [
         ...line.matchAll(/"(?:revision|etag)"\s*:\s*"[^0-9a-fA-F]*([0-9a-fA-F]{64})[^0-9a-fA-F]*"/g)
-      ].map((revisionMatch) => revisionMatch[1])
+      ].map((field) => field.index + field[0].indexOf(field[1]))
     );
     const txHashRegex = /\b([0-9a-fA-F]{64})\b/g;
     while ((match = txHashRegex.exec(line)) !== null) {
-      if (catalogHashes.has(match[1])) {
+      if (catalogOffsets.has(match.index)) {
         continue;
       }
       leaks.push({ lineNum, pattern: "Stellar Transaction Hash", match: match[1] });
@@ -296,6 +296,10 @@ async function runSelfTest() {
   ];
 
   const failingCases = [
+    {
+      text: `{"revision":"${"a".repeat(64)}","tx":"${"a".repeat(64)}"}`,
+      pattern: "Stellar Transaction Hash"
+    },
     {
       text: "Here is a Stellar secret key: SBU4V2PLOHV6J3Z3W2N3M3K3L3J3H3G3F3E3D3C3B3A3938373635343",
       pattern: "Stellar Secret Key"
