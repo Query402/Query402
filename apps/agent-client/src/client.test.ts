@@ -235,6 +235,27 @@ describe("runPaidQuery progress observer", () => {
     expect(JSON.stringify(observer.mock.calls)).not.toContain("private query");
   });
 
+  it("reports a failed outcome when the API answers with an error status", async () => {
+    const observer = vi.fn();
+    const fetchStub = vi.fn().mockResolvedValue(
+      new Response(JSON.stringify({ error: "payment required" }), {
+        status: 402,
+        headers: { "content-type": "application/json" }
+      })
+    );
+    const { runPaidQuery } = await import("./client.js");
+
+    const result = await runPaidQuery(
+      { mode: "search", provider: "search.basic", query: "stellar" },
+      { fetch: fetchStub as unknown as typeof fetch, observer }
+    );
+
+    expect(result.ok).toBe(false);
+    expect(observer.mock.calls.filter(([event]) => event.type === "outcome")).toEqual([
+      [expect.objectContaining({ type: "outcome", outcome: "failure" })]
+    ]);
+  });
+
   it("preserves cancellation and emits one failed outcome", async () => {
     const observer = vi.fn();
     const controller = new AbortController();

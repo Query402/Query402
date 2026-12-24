@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
 import { runPaidQuery } from "./client.js";
+import { compareFixtureFiles, exitCodeFor, formatJson, formatText } from "./challenge-diff.js";
 import type { PaidQueryProgressEvent } from "./client.js";
 import { formatBatchPreview, previewBatch } from "./preview.js";
 import { formatTranscriptSummary, summarizeTranscriptFile } from "./transcript-summary.js";
@@ -44,6 +45,7 @@ function usage() {
   console.log('  npm run cli -- search "latest soroban updates" --provider search.basic');
   console.log('  npm run cli -- news "stablecoin micropayments" --provider news.fast');
   console.log('  npm run cli -- scrape "https://example.com" --provider scrape.page');
+  console.log("  npm run cli -- compare-challenges <left.json> <right.json> [--json]");
   console.log("  npm run cli -- transcript-summary <receipts.jsonl> [--json]");
   console.log(
     "  npm run cli -- preview --catalog <catalog.json> --batch <batch.json> [--limit USD] [--json]"
@@ -63,8 +65,12 @@ function usage() {
   console.log("  X402_MAX_PRICE_USD  Max price per query the CLI will sign (default 0.05)");
   console.log("  X402_ASSET          Expected settlement asset (default USDC)");
   console.log("  STELLAR_NETWORK     Expected network (default stellar:testnet)");
+  console.log("");
   console.log("  The 402 challenge is checked against these before any payment is signed.");
   console.log("  A mismatching provider, network, asset, or amount aborts without signing.");
+  console.log("");
+  console.log("compare-challenges reads two local fixtures and never signs or pays.");
+  console.log("  Exit 0: equivalent, 1: they differ, 2: an input is invalid.");
 }
 
 function readArg(flag: string, args: string[]) {
@@ -128,6 +134,18 @@ async function main() {
   if (hasFlag("--version", args) || hasFlag("-V", args)) {
     console.log("query402-agent-client/0.1.0");
     process.exit(0);
+  }
+
+  if (modeArg === "compare-challenges") {
+    const files = args.slice(1).filter((arg) => !arg.startsWith("--"));
+    if (files.length !== 2) {
+      console.error("compare-challenges needs exactly two fixture files.\n");
+      usage();
+      process.exit(2);
+    }
+    const result = compareFixtureFiles(files[0], files[1]);
+    process.stdout.write(hasFlag("--json", args) ? formatJson(result) : formatText(result));
+    process.exit(exitCodeFor(result));
   }
 
   if (modeArg === "transcript-summary") {

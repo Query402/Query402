@@ -340,7 +340,7 @@ export async function runPaidQuery(
   const progress = createProgressReporter(deps.observer);
   try {
     const result = await runPaidQueryInternal(input, deps, progress);
-    progress.finish("success");
+    progress.finish(result.ok ? "success" : "failure");
     return result;
   } catch (error) {
     progress.finish("failure");
