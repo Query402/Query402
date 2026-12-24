@@ -45,6 +45,13 @@ import {
 } from "../lib/receipt.js";
 import { WalletSessionMachine, FreighterAdapter, type WalletState } from "../lib/wallet/index.js";
 import PaymentEvidenceBanner from "../components/PaymentEvidenceBanner.js";
+import ProviderComparisonPanel from "../components/ProviderComparisonPanel.js";
+import {
+  buildProviderComparison,
+  reconcileProviderSelection,
+  resolveComparisonFocus,
+  transferProviderSelection
+} from "../lib/providerComparison.js";
 import SourceDirectory from "../components/SourceDirectory.js";
 import {
   DEFAULT_TIMESTAMP_MAX_AGE_MS,
@@ -154,6 +161,8 @@ export default function ControlDeckPage() {
   const [queryInput, setQueryInput] = useState("latest stellar x402 updates");
   const [urlInput, setUrlInput] = useState("https://developers.stellar.org");
   const [selectedProvider, setSelectedProvider] = useState<string>(modeDefaultProvider.search);
+  const [comparisonFocusId, setComparisonFocusId] = useState<string | null>(null);
+  const [comparisonAnnouncement, setComparisonAnnouncement] = useState("");
   const [result, setResult] = useState<PaidQueryResponse | null>(null);
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -193,7 +202,7 @@ export default function ControlDeckPage() {
   const analyticsSnapshot = freshness.get<AnalyticsResponse>("analytics");
   const privacySnapshot = freshness.get<PrivacySafeAnalyticsResponse>("privacyAnalytics");
 
-  const providers = catalogSnapshot.data?.providers ?? [];
+  const providers = useMemo(() => catalogSnapshot.data?.providers ?? [], [catalogSnapshot.data]);
   const analytics = analyticsSnapshot.data;
   const privacySafeAnalytics = privacySnapshot.data;
   const isAnalyticsLoading = analyticsSnapshot.isLoading || privacySnapshot.isLoading;
@@ -206,6 +215,14 @@ export default function ControlDeckPage() {
   const selectedProviderDetails = useMemo(
     () => modeProviders.find((provider) => provider.id === selectedProvider),
     [modeProviders, selectedProvider]
+  );
+
+  const providerComparison = useMemo(
+    () =>
+      buildProviderComparison(providers, mode, {
+        selectedProviderId: selectedProvider || null
+      }),
+    [providers, mode, selectedProvider]
   );
 
   const activeInput = mode === "scrape" ? urlInput : queryInput;
@@ -439,11 +456,50 @@ export default function ControlDeckPage() {
   }, []);
 
   useEffect(() => {
-    const first = modeProviders[0];
-    if (first && !modeProviders.some((provider) => provider.id === selectedProvider)) {
-      setSelectedProvider(first.id);
+    const reconciliation = reconcileProviderSelection({
+      providers,
+      mode,
+      selectedProviderId: selectedProvider || null,
+      defaultProviderId: modeDefaultProvider[mode]
+    });
+
+    if (reconciliation.changed) {
+      setSelectedProvider(reconciliation.selectedProviderId ?? "");
     }
-  }, [modeProviders, selectedProvider]);
+  }, [providers, mode, selectedProvider]);
+
+  useEffect(() => {
+    setComparisonFocusId((current) => {
+      const next = resolveComparisonFocus(
+        providerComparison.rows,
+        current,
+        selectedProvider || null
+      );
+      return next === current ? current : next;
+    });
+  }, [providerComparison, selectedProvider]);
+
+  function handleTransferProvider(providerId: string) {
+    try {
+      const transfer = transferProviderSelection({
+        rows: providerComparison.rows,
+        mode,
+        providerId,
+        onSelect: setSelectedProvider
+      });
+      const row = providerComparison.rows.find((entry) => entry.id === transfer.providerId);
+      setComparisonFocusId(transfer.providerId);
+      setComparisonAnnouncement(
+        `${row?.nameLabel ?? transfer.providerId} is selected for the ${modeLabels[mode]} query form. No query has been submitted.`
+      );
+    } catch (transferError) {
+      setComparisonAnnouncement(
+        transferError instanceof Error
+          ? transferError.message
+          : "Provider selection could not be transferred"
+      );
+    }
+  }
 
   useEffect(() => {
     if (!walletConnected && paymentMode === "sponsored") {
@@ -820,6 +876,16 @@ export default function ControlDeckPage() {
               ))
             )}
           </div>
+
+          <ProviderComparisonPanel
+            mode={mode}
+            comparison={providerComparison}
+            selectedProviderId={selectedProvider || null}
+            focusedProviderId={comparisonFocusId}
+            announcement={comparisonAnnouncement}
+            onFocusChange={setComparisonFocusId}
+            onTransfer={handleTransferProvider}
+          />
 
           <div className="action-row preflight">
             <div>
