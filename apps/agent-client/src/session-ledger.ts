@@ -57,17 +57,17 @@ export interface LedgerNetworkGroup {
 export interface SessionSpendingLedgerState {
   /** 3D totals: network -> paymentMode -> status -> amount (USD). */
   groups: LedgerNetworkGroup;
-  /** Flat totals by network. */
+  /** Settled spend by network. */
   byNetwork: Record<string, number>;
   by_network: Record<string, number>;
-  /** Flat totals by payment mode. */
+  /** Settled spend by payment mode. */
   byPaymentMode: Record<string, number>;
   by_payment_mode: Record<string, number>;
   byMode: Record<string, number>;
-  /** Flat totals by status. */
+  /** Amounts of all completed runs by status, settled or not. */
   byStatus: Record<string, number>;
   by_status: Record<string, number>;
-  /** Total amount counted as spend (quotes excluded). */
+  /** Settled spend only: quotes, demo, failed and pending runs are excluded. */
   total: number;
   totalUsd: number;
   total_usd: number;
@@ -84,6 +84,8 @@ export interface SessionSpendingLedgerState {
   /** Seen payment references. */
   seenReferences: string[];
   seen_references: string[];
+  /** Outcome per payment reference, for conflict detection only. Never reported. */
+  outcomes: Record<string, string>;
   /** Sanitized totals (no references/secrets). */
   sanitizedTotals: Record<string, unknown>;
   sanitized_totals: Record<string, unknown>;
@@ -130,7 +132,22 @@ function normalizeAmount(event: SessionCompletionEvent): number {
     event.priceUsd ??
     event.price_usd ??
     event.price;
-  return typeof value === "number" && Number.isFinite(value) ? value : 0;
+  return typeof value === "number" && Number.isFinite(value) && value > 0 ? value : 0;
+}
+
+/** Adds USD amounts at Stellar's 7-decimal precision to avoid float drift. */
+function addUsd(left: number | undefined, right: number): number {
+  return Math.round(((left ?? 0) + right) * 1e7) / 1e7;
+}
+
+const SETTLED_STATUSES = new Set(["settled", "paid"]);
+
+function isSettledSpend(event: SessionCompletionEvent): boolean {
+  return (
+    !isQuote(event) &&
+    normalizeMode(event).toLowerCase() !== "demo" &&
+    SETTLED_STATUSES.has(normalizeStatus(event).toLowerCase())
+  );
 }
 
 function normalizeReference(event: SessionCompletionEvent): string | null {
@@ -189,6 +206,7 @@ export function createEmptyLedger(): SessionSpendingLedgerState {
     conflict_count: 0,
     seenReferences: [],
     seen_references: [],
+    outcomes: {},
     sanitizedTotals: {},
     sanitized_totals: {}
   };
@@ -211,6 +229,7 @@ export function recordCompletionEvent(
     conflicts: [...state.conflicts],
     seenReferences: [...state.seenReferences],
     seen_references: [...state.seenReferences],
+    outcomes: { ...state.outcomes },
     sanitizedTotals: { ...state.sanitizedTotals },
     sanitized_totals: { ...state.sanitizedTotals }
   };
@@ -222,14 +241,16 @@ export function recordCompletionEvent(
   const status = normalizeStatus(event);
   const amount = normalizeAmount(event);
 
-  // Dedup repeated payment references.
-  if (ref && state.seenReferences.includes(ref)) {
-    const previousOutcome = state.sanitizedTotals[`ref:${ref}`];
+  // Dedup repeated payment references. A quote is not an outcome, so it neither
+  // claims a reference nor conflicts with the run that later settles it.
+  if (ref && !quote && state.seenReferences.includes(ref)) {
+    const previousOutcome = state.outcomes[ref];
     const currentOutcome = outcomeSignature(event);
     let conflict = false;
     if (previousOutcome && previousOutcome !== currentOutcome) {
       conflict = true;
-      const message = `Conflicting outcome for payment reference ${ref}`;
+      // Name the payment by position: references must not reach the report.
+      const message = `Conflicting outcome for payment #${state.seenReferences.indexOf(ref) + 1}`;
       if (!next.conflicts.includes(message)) {
         next.conflicts.push(message);
       }
@@ -253,37 +274,38 @@ export function recordCompletionEvent(
   }
 
   // Record reference for future dedup.
-  if (ref) {
+  if (ref && !quote) {
     next.seenReferences.push(ref);
     next.seen_references = next.seenReferences;
-    next.sanitizedTotals[`ref:${ref}`] = outcomeSignature(event);
+    next.outcomes[ref] = outcomeSignature(event);
   }
 
-  // Do not count a quote as settled spend.
-  const counted = !quote;
-  if (counted) {
+  if (!quote) {
     next.groups[network] = next.groups[network] ? { ...next.groups[network] } : {};
-    const modeGroup = next.groups[network][mode]
-      ? { ...next.groups[network][mode] }
-      : {};
-    modeGroup[status] = (modeGroup[status] ?? 0) + amount;
+    const modeGroup = next.groups[network][mode] ? { ...next.groups[network][mode] } : {};
+    modeGroup[status] = addUsd(modeGroup[status], amount);
     next.groups[network][mode] = modeGroup;
 
-    next.byNetwork[network] = (next.byNetwork[network] ?? 0) + amount;
-    next.by_network = next.byNetwork;
-    next.byPaymentMode[mode] = (next.byPaymentMode[mode] ?? 0) + amount;
-    next.by_payment_mode = next.byPaymentMode;
-    next.byMode[mode] = (next.byMode[mode] ?? 0) + amount;
-    next.byStatus[status] = (next.byStatus[status] ?? 0) + amount;
+    next.byStatus[status] = addUsd(next.byStatus[status], amount);
     next.by_status = next.byStatus;
 
-    next.total += amount;
+    next.count += 1;
+    next.runCount = next.count;
+  }
+
+  // Only a settled payment is spend; other outcomes stay visible by status.
+  const counted = isSettledSpend(event);
+  if (counted) {
+    next.byNetwork[network] = addUsd(next.byNetwork[network], amount);
+    next.by_network = next.byNetwork;
+    next.byPaymentMode[mode] = addUsd(next.byPaymentMode[mode], amount);
+    next.by_payment_mode = next.byPaymentMode;
+    next.byMode[mode] = addUsd(next.byMode[mode], amount);
+
+    next.total = addUsd(next.total, amount);
     next.totalUsd = next.total;
     next.total_usd = next.total;
   }
-
-  next.count += 1;
-  next.runCount = next.count;
 
   next.conflictCount = next.conflicts.length;
   next.conflict_count = next.conflictCount;
@@ -397,20 +419,20 @@ export function formatSessionSpendingReport(
   const ledger = state instanceof SessionSpendingLedger ? state.getState() : state;
   const lines: string[] = [];
   lines.push("=== Query402 Session Spending Ledger ===");
-  lines.push(`Total counted spend (USD): ${ledger.total}`);
+  lines.push(`Settled spend (USD): ${ledger.total}`);
   lines.push(`Completed runs: ${ledger.count}`);
   lines.push(`Duplicates skipped: ${ledger.duplicateCount}`);
   lines.push(`Conflicts: ${ledger.conflicts.length}`);
   lines.push("");
-  lines.push("By network:");
+  lines.push("Settled by network:");
   for (const [network, amount] of Object.entries(ledger.byNetwork)) {
     lines.push(`  ${network}: ${amount}`);
   }
-  lines.push("By payment mode:");
+  lines.push("Settled by payment mode:");
   for (const [mode, amount] of Object.entries(ledger.byPaymentMode)) {
     lines.push(`  ${mode}: ${amount}`);
   }
-  lines.push("By status:");
+  lines.push("All runs by status:");
   for (const [status, amount] of Object.entries(ledger.byStatus)) {
     lines.push(`  ${status}: ${amount}`);
   }

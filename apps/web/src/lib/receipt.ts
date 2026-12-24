@@ -205,10 +205,6 @@ export type PaymentEvidenceGate = {
   receipt: Query402Receipt | null;
 };
 
-/**
- * Gate for the payment evidence banner: the receipt must validate and the
- * shared freshness check must say the proof is still current.
- */
 export type PaymentEvidenceObservationStatus =
   | "available"
   | "missing"
@@ -249,7 +245,7 @@ export type TimelineObservation = PaymentEvidenceObservation;
 export function buildPaymentEvidenceTimeline(
   receipt: Query402Receipt | null | undefined,
   now: Date | number = Date.now(),
-  maxAgeMs = 5 * 60 * 1000
+  maxAgeMs = DEFAULT_TIMESTAMP_MAX_AGE_MS
 ): PaymentEvidenceObservation[] {
   const observations: PaymentEvidenceObservation[] = [];
   if (!receipt) {
@@ -372,18 +368,10 @@ function parseTimestampShared(value: unknown): number | null {
   return Number.isFinite(parsed) ? parsed : null;
 }
 
-export function derivePaymentEvidenceTimeline(...args: Parameters<typeof buildPaymentEvidenceTimeline>) {
-  return buildPaymentEvidenceTimeline(...args);
-}
-
-export function getPaymentEvidenceTimeline(...args: Parameters<typeof buildPaymentEvidenceTimeline>) {
-  return buildPaymentEvidenceTimeline(...args);
-}
-
-export function createPaymentEvidenceTimeline(...args: Parameters<typeof buildPaymentEvidenceTimeline>) {
-  return buildPaymentEvidenceTimeline(...args);
-}
-
+/**
+ * Gate for the payment evidence banner: the receipt must validate and the
+ * shared freshness check must say the proof is still current.
+ */
 export function evaluatePaymentEvidenceGate(
   input: unknown,
   now: Date | number = Date.now(),

@@ -1,7 +1,8 @@
 import { AlertCircle, AlertTriangle, ExternalLink, ShieldCheck, HelpCircle } from "lucide-react";
 import type { Query402Receipt } from "@query402/shared";
 import type { PaidQueryResponse } from "../types.js";
-import { evaluatePaymentEvidenceGate, buildPaymentEvidenceTimeline, type PaymentEvidenceObservation } from "../lib/receipt.js";
+import { evaluatePaymentEvidenceGate } from "../lib/receipt.js";
+import PaymentEvidenceTimeline from "./PaymentEvidenceTimeline.js";
 
 export interface EvidenceInfo {
   status: "demo" | "verified" | "failed" | "missing";
@@ -104,8 +105,6 @@ export default function PaymentEvidenceBanner({
     return null;
   }
 
-  const timeline = buildPaymentEvidenceTimeline(gate.receipt, now);
-
   const info = getPaymentEvidenceInfo(payment.evidence, payment.network);
 
   // Defense in depth: never surface raw payment header material in the UI.
@@ -143,28 +142,7 @@ export default function PaymentEvidenceBanner({
         </a>
       )}
 
-      <ol
-        className="payment-evidence-timeline"
-        data-testid="payment-evidence-timeline"
-        aria-label="Payment evidence timeline"
-      >
-        {timeline.map((entry: PaymentEvidenceObservation) => (
-          <li
-            key={entry.id}
-            className={`payment-evidence-timeline-item payment-evidence-timeline-item--${entry.status}`}
-            data-status={entry.status}
-          >
-            <span className="payment-evidence-timeline-label">{entry.label}</span>
-            <time
-              className="payment-evidence-timeline-time"
-              dateTime={entry.timestamp ?? undefined}
-            >
-              {entry.timestamp ?? "missing time"}
-            </time>
-            <span className="payment-evidence-timeline-detail">{entry.detail}</span>
-          </li>
-        ))}
-      </ol>
+      <PaymentEvidenceTimeline receipt={gate.receipt} now={now} />
     </div>
   );
 }

@@ -79,6 +79,38 @@ npm run migrate:analytics -- --archive
 
 The tool auto-discovers common legacy paths, including the old cwd bug path `apps/api/apps/api/data/db.json`.
 
+### Reconciling usage events with payment attempts
+
+The read-only reconciliation diagnostic matches usage events to payment attempts
+by `paymentId` inside a bounded time window. It never writes to storage and
+reports:
+
+- missing payment attempts (including attempts outside the window)
+- payment attempts referenced by multiple usage rows
+- usage/payment rows with conflicting `providerId` or `network`
+- legacy usage rows without a `paymentId`
+- payment attempts with no matching usage row
+
+```bash
+# Human-readable report (default 5 minute window, 3 examples per category)
+npm run reconcile:analytics
+
+# Machine-readable report
+npm run reconcile:analytics -- --json
+
+# Narrow the window and example count
+npm run reconcile:analytics -- --window-minutes 10 --max-examples 5
+
+# Point at a specific database without changing the environment
+# Relative paths resolve from the API package root (apps/api)
+npm run reconcile:analytics -- --db-path data/analytics.db
+```
+
+Examples contain only identifiers, provider, network, and a reason. Payment
+amounts, payer keys, transaction hashes, facilitator results, and query text
+are never included. Both the memory and SQLite repositories use the same
+matching logic, so tests and local diagnostics return identical counts.
+
 ---
 
 ## What is stored

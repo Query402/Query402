@@ -25,10 +25,7 @@ export default function PaymentEvidenceTimeline({
           data-status={entry.status}
         >
           <span className="payment-evidence-timeline-label">{entry.label}</span>
-          <time
-            className="payment-evidence-timeline-time"
-            dateTime={entry.timestamp ?? undefined}
-          >
+          <time className="payment-evidence-timeline-time" dateTime={entry.timestamp ?? undefined}>
             {entry.timestamp ?? "missing time"}
           </time>
           <span className="payment-evidence-timeline-detail">{entry.detail}</span>
@@ -37,6 +34,3 @@ export default function PaymentEvidenceTimeline({
     </ol>
   );
 }
-
-export { PaymentEvidenceTimeline };
-export const EvidenceTimeline = PaymentEvidenceTimeline;
