@@ -1,8 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { formatSummary, type SummaryInput } from "./cli.js";
+import { formatProgressEvent, formatSummary, type SummaryInput } from "./cli.js";
 import { exec } from "child_process";
 import { promisify } from "util";
 import { resolve } from "path";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 
 const execAsync = promisify(exec);
 // Workaround for Windows cross-platform testing
@@ -80,6 +82,100 @@ describe("CLI Validation", () => {
     } catch (error: any) {
       expect(error.code).toBe(1);
       expect(error.stderr).toContain("Missing query for news mode.");
+    }
+  });
+});
+
+describe("progress output and offline preview command", () => {
+  it("formats only safe stage and elapsed-time metadata", () => {
+    expect(
+      formatProgressEvent({
+        type: "stage",
+        stage: "response",
+        status: "completed",
+        elapsedMs: 42
+      })
+    ).toBe("[progress] response completed in 42ms");
+    expect(formatProgressEvent({ type: "outcome", outcome: "success", elapsedMs: 84 })).toBe(
+      "[progress] run success in 84ms"
+    );
+  });
+
+  it("runs preview from local files without wallet configuration", async () => {
+    const directory = mkdtempSync(resolve(tmpdir(), "query402-preview-"));
+    const catalogPath = resolve(directory, "catalog.json");
+    const batchPath = resolve(directory, "batch.json");
+    const transcriptPath = resolve(directory, "receipts.jsonl");
+    writeFileSync(
+      catalogPath,
+      JSON.stringify({
+        providers: [{ id: "search.basic", category: "search", priceUsd: 0.01, enabled: true }]
+      })
+    );
+    writeFileSync(
+      batchPath,
+      JSON.stringify([{ provider: "search.basic", mode: "search", count: 2 }])
+    );
+    writeFileSync(
+      transcriptPath,
+      `${JSON.stringify({
+        schema: "query402.receipt.v1",
+        generatedAt: "2026-06-30T12:00:00.000Z",
+        mode: "search",
+        providerId: "search.basic",
+        providerName: "Basic Search",
+        quotedPriceUsd: 0.01,
+        traceId: "trace_cli",
+        resultTimestamp: "2026-06-30T12:00:00.000Z",
+        paymentReference: "transaction_cli",
+        payment: {
+          mode: "wallet",
+          status: "settled",
+          evidenceKind: "settled",
+          transactionHash: "transaction_cli",
+          network: "stellar:testnet"
+        }
+      })}\n`
+    );
+    const previousKey = process.env.DEMO_CLIENT_SECRET_KEY;
+    delete process.env.DEMO_CLIENT_SECRET_KEY;
+    try {
+      const { code, stdout, stderr } = await runCli(
+        "preview",
+        "--catalog",
+        catalogPath,
+        "--batch",
+        batchPath,
+        "--json"
+      );
+      expect(code).toBe(0);
+      expect(stderr).toBe("");
+      expect(JSON.parse(stdout)).toMatchObject({
+        totalQuotedUsd: "0.02",
+        validRows: 1,
+        invalidRows: 0
+      });
+
+      const jsonSummary = await runCli("transcript-summary", transcriptPath, "--json");
+      expect(jsonSummary.code).toBe(0);
+      expect(JSON.parse(jsonSummary.stdout)).toMatchObject({
+        recordsAccepted: 1,
+        aggregates: [
+          {
+            provider: "search.basic",
+            quotedTotalUsd: "0.01",
+            settledTotalUsd: "0.01"
+          }
+        ]
+      });
+
+      const textSummary = await runCli("transcript-summary", transcriptPath);
+      expect(textSummary.code).toBe(0);
+      expect(textSummary.stdout).toContain("Query402 Transcript Summary");
+    } finally {
+      if (previousKey === undefined) delete process.env.DEMO_CLIENT_SECRET_KEY;
+      else process.env.DEMO_CLIENT_SECRET_KEY = previousKey;
+      rmSync(directory, { recursive: true, force: true });
     }
   });
 });

@@ -189,7 +189,8 @@ export function usageEventToRow(event: UsageEvent) {
     payment_source: event.paymentSource ?? null,
     sponsor_public_key: event.sponsorPublicKey ?? null,
     price_outlier: event.priceOutlier ? 1 : 0,
-    price_outlier_reason: event.priceOutlierReason ?? null
+    price_outlier_reason: event.priceOutlierReason ?? null,
+    payment_id: event.paymentId ?? null
   };
 }
 
@@ -245,7 +246,8 @@ export function rowToUsageEvent(row: Record<string, unknown>): UsageEvent {
       : undefined,
     sponsorPublicKey: row.sponsor_public_key ? String(row.sponsor_public_key) : undefined,
     priceOutlier: priceOutlier || undefined,
-    priceOutlierReason: row.price_outlier_reason ? String(row.price_outlier_reason) : undefined
+    priceOutlierReason: row.price_outlier_reason ? String(row.price_outlier_reason) : undefined,
+    paymentId: row.payment_id ? String(row.payment_id) : undefined
   };
 }
 

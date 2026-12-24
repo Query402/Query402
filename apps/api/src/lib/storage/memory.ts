@@ -5,6 +5,7 @@ import type {
   UsageEvent
 } from "@query402/shared";
 import { MAX_PAYMENT_ATTEMPTS, MAX_USAGE_EVENTS } from "./constants.js";
+import { buildReconciliationReport } from "./reconcile.js";
 import { buildAnalyticsSummary } from "./serialization.js";
 import type {
   AnalyticsQueryOptions,
@@ -12,6 +13,8 @@ import type {
   PaginationOptions,
   PaymentAttemptRange,
   PaymentUsagePair,
+  ReconciliationOptions,
+  ReconciliationReport,
   StorageRepository
 } from "./types.js";
 
@@ -137,6 +140,14 @@ export class InMemoryStorageRepository implements StorageRepository {
 
   async getSettlementDigest(): Promise<SettlementDigest> {
     return buildSettlementDigest(this.payments);
+  }
+
+  async getReconciliationReport(options?: ReconciliationOptions): Promise<ReconciliationReport> {
+    return buildReconciliationReport({
+      usageEvents: this.usage,
+      paymentAttempts: this.payments,
+      options
+    });
   }
 
   private purgeExpiredIdempotency(key: string): void {

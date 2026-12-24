@@ -14,7 +14,6 @@ import {
   MAX_FAILURE_WINDOW_HOURS
 } from "../lib/payment-failure-breakdown.js";
 import { getPaymentEvidence } from "../lib/payment-evidence.js";
-import { handlePaidX402Route } from "../lib/idempotency/x402.js";
 
 export const protectedRouter = Router();
 
@@ -148,10 +147,9 @@ protectedRouter.get("/x402/analytics/detailed", async (_req, res, next) => {
     const analytics = getDetailedAnalyticsData(cursor, limit);
     const paymentFailures = await getPaymentFailureBreakdownData(failureWindowHours);
     res.json({ ...analytics, paymentFailures });
-  } catch (error: any) {
+  } catch {
     res.status(400).json({
-      error: "Invalid analytics request",
-      message: error?.message ?? "Unknown error"
+      error: "Invalid analytics request"
     });
   }
 });
