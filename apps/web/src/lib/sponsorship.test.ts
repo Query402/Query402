@@ -219,6 +219,7 @@ function sponsoredResponse() {
   };
 }
 
+import { readFileSync } from "node:fs";
 import { registerHooks } from "node:module";
 import type { SponsorshipPreview } from "@query402/shared";
 
@@ -255,6 +256,7 @@ registerHooks({
 type BudgetGateModule = typeof import("./sponsorship.js");
 
 let BudgetGate: BudgetGateModule["BudgetGate"];
+let canSelectSponsoredPayment: BudgetGateModule["canSelectSponsoredPayment"];
 let evaluateBudgetGate: BudgetGateModule["evaluateBudgetGate"];
 let evaluateSponsorshipEligibility: BudgetGateModule["evaluateSponsorshipEligibility"];
 let fetchSponsorshipPreview: BudgetGateModule["fetchSponsorshipPreview"];
@@ -262,6 +264,7 @@ let fetchSponsorshipPreview: BudgetGateModule["fetchSponsorshipPreview"];
 before(async () => {
   const mod = await import("./sponsorship.js");
   BudgetGate = mod.BudgetGate;
+  canSelectSponsoredPayment = mod.canSelectSponsoredPayment;
   evaluateBudgetGate = mod.evaluateBudgetGate;
   evaluateSponsorshipEligibility = mod.evaluateSponsorshipEligibility;
   fetchSponsorshipPreview = mod.fetchSponsorshipPreview;
@@ -448,6 +451,44 @@ describe("BudgetGate", () => {
     assert.strictEqual(gate.decision.reason, null);
     assert.strictEqual(gate.preview, null);
     assert.strictEqual(gate.eligibility.state, "unavailable");
+  });
+});
+
+describe("sponsored payment mode selection", () => {
+  const pageSource = readFileSync(new URL("../pages/ControlDeckPage.tsx", import.meta.url), "utf8");
+
+  /** Returns the `disabled={...}` expression that follows the given click handler. */
+  function disabledExpressionAfter(clickHandler: string): string {
+    const start = pageSource.indexOf(clickHandler);
+    assert.notStrictEqual(start, -1, `missing ${clickHandler}`);
+    const button = pageSource.slice(start, pageSource.indexOf("</button>", start));
+    return button.slice(button.indexOf("disabled={"));
+  }
+
+  test("requires a connected wallet and an enabled sponsorship policy", () => {
+    const select = canSelectSponsoredPayment;
+    assert.strictEqual(select({ walletConnected: true, sponsorshipEnabled: true }), true);
+    assert.strictEqual(select({ walletConnected: false, sponsorshipEnabled: true }), false);
+    assert.strictEqual(select({ walletConnected: true, sponsorshipEnabled: false }), false);
+    assert.strictEqual(select({ walletConnected: false, sponsorshipEnabled: false }), false);
+  });
+
+  test("the sponsored button does not wait for the gate that it opens", () => {
+    const disabled = disabledExpressionAfter('onClick={() => setPaymentMode("sponsored")}');
+    assert.ok(disabled.includes("canSelectSponsoredPayment"));
+    assert.ok(!disabled.includes("budgetGateDecision"));
+  });
+
+  test("running a sponsored query stays behind the budget gate", () => {
+    const disabled = disabledExpressionAfter("onClick={runPaidQuery}");
+    assert.ok(disabled.includes('paymentMode === "sponsored" && !budgetGateDecision.allowed'));
+
+    const gate = new BudgetGate();
+    assert.strictEqual(gate.decision.allowed, false);
+    const id = gate.beginRequest();
+    assert.strictEqual(gate.decision.allowed, false);
+    gate.applyResponse(id, makePreview({ available: false, decision: "denied_budget_exceeded" }));
+    assert.strictEqual(gate.decision.allowed, false);
   });
 });
 

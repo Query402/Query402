@@ -65,6 +65,18 @@ export async function fetchSponsorshipEnabled(apiBaseUrl: string): Promise<boole
   return health.sponsorshipEnabled === true;
 }
 
+/**
+ * Whether the sponsored payment mode can be selected. Selecting it only starts
+ * the read-only preview that feeds the budget gate, so this must not depend on
+ * the gate itself. Running a query in sponsored mode still requires the gate.
+ */
+export function canSelectSponsoredPayment(input: {
+  walletConnected: boolean;
+  sponsorshipEnabled: boolean;
+}): boolean {
+  return input.walletConnected && input.sponsorshipEnabled;
+}
+
 export interface BudgetGateDecision {
   allowed: boolean;
   reason: string | null;
