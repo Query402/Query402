@@ -11,6 +11,7 @@ import {
   providers,
   validateProviderCatalog
 } from "./pricing.js";
+import { buildX402Challenge } from "./x402.js";
 import { applySponsorshipTestEnv } from "../test/sponsorship-test-helpers.js";
 import { buildX402Challenge } from "./x402.js";
 

@@ -152,6 +152,26 @@ export function resolveRoutePriceUnits(context: HTTPRequestContext, mode: RouteM
   return getProviderPriceUnits(providerId);
 }
 
+export interface X402ChallengeInput {
+  providerId: string;
+  catalogPriceMicroUsd: number;
+}
+
+export function buildX402Challenge(input: X402ChallengeInput): { amountMicroUsd: number } {
+  const provider = getProviderById(input.providerId);
+  if (!provider) {
+    throw new Error(`Unknown provider "${input.providerId}"`);
+  }
+
+  const challengeUnits = assertSafePriceUnits(input.catalogPriceMicroUsd);
+  if (challengeUnits === 0) {
+    throw new ZeroPriceError(input.providerId);
+  }
+
+  assertPriceMatch(challengeUnits, getProviderPriceUnits(input.providerId));
+  return { amountMicroUsd: challengeUnits };
+}
+
 export function buildRouteChallengePrice(context: HTTPRequestContext, mode: RouteMode): string {
   const providerId = getProviderFromContext(context);
   if (!providerId) {
