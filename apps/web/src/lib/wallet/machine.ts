@@ -306,9 +306,11 @@ export class WalletSessionMachine {
         networkPassphrase: opts?.networkPassphrase ?? this.targetNetworkPassphrase
       };
       const result = await adapter.signTransaction(xdr, signOpts);
-      if (this.adapter === adapter && this.generation === generation) {
-        this.setState({ status: prevState });
+      if (this.adapter !== adapter || this.generation !== generation ||
+          this.state.address !== expectedAddress || result.signerAddress !== expectedAddress) {
+        throw new Error("Wallet account or network changed while signing");
       }
+      this.setState({ status: prevState });
       return result;
     } catch (e: unknown) {
       const message = safeSignErrorMessage(e, xdr);
@@ -345,9 +347,11 @@ export class WalletSessionMachine {
         networkPassphrase: opts?.networkPassphrase ?? this.targetNetworkPassphrase
       };
       const result = await adapter.signAuthEntry(xdr, signOpts);
-      if (this.adapter === adapter && this.generation === generation) {
-        this.setState({ status: prevState });
+      if (this.adapter !== adapter || this.generation !== generation ||
+          this.state.address !== expectedAddress || result.signerAddress !== expectedAddress) {
+        throw new Error("Wallet account or network changed while signing");
       }
+      this.setState({ status: prevState });
       return result;
     } catch (e: unknown) {
       const message = safeSignErrorMessage(e, xdr);

@@ -192,6 +192,30 @@ describe("WalletSessionMachine", () => {
     assert.strictEqual(machine.getState().status, "connected");
   });
 
+  test("discards a late signature after the wallet network changes", async () => {
+    const machine = new WalletSessionMachine("TESTNET");
+    const adapter = new FakeFreighterAdapter();
+    let release!: () => void;
+    const gate = new Promise<void>((r) => {
+      release = r;
+    });
+    const baseSign = adapter.signTransaction.bind(adapter);
+    adapter.signTransaction = async (xdr, opts) => {
+      await gate;
+      return baseSign(xdr, opts);
+    };
+    machine.setAdapter(adapter);
+    await machine.connect();
+
+    const promise = machine.signTransaction("tx_xdr");
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    assert.strictEqual(machine.getState().status, "signing");
+    adapter.simulateNetworkChange("PUBLIC", "TESTNET");
+    release();
+    await assert.rejects(promise, /changed while signing/);
+    assert.strictEqual(machine.getState().status, "wrong-network");
+  });
+
   test("mismatch does not call sign", async () => {
     const machine = new WalletSessionMachine("PUBLIC");
     const adapter = new FakeFreighterAdapter();

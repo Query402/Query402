@@ -196,6 +196,15 @@ curl "$API_BASE/api/usage"
 curl "$API_BASE/api/analytics"
 ```
 
+`GET /api/catalog` returns a deterministic `revision` and an `ETag`. Repeat the request with `If-None-Match` to receive `304 Not Modified` when prices and capabilities are unchanged:
+
+```bash
+ETAG=$(curl -sI "$API_BASE/api/catalog" | tr -d '\r' | awk -F': ' 'tolower($1)=="etag" {print $2}')
+curl -i -H "If-None-Match: $ETAG" "$API_BASE/api/catalog"
+```
+
+Conditional GET is supported for the catalog only; other public routes and paid x402 routes ignore the validator.
+
 Usage history supports both the legacy `offset` parameter and cursor pagination:
 
 ```bash

@@ -17,6 +17,7 @@ import {
   hashPayerKey,
   isWithinRetention
 } from "./analytics-privacy.js";
+import { buildDailySettledSpendByNetwork } from "./analytics-daily-spend.js";
 
 interface AnalyticsServiceConfig {
   retentionDays: number;
@@ -73,8 +74,8 @@ function getSettlementStatus(
     return "failed";
   }
 
-  // For paid status, check payment attempts
-  const paymentId = usage.id.replace("use_", "pay_");
+  // Prefer the explicit link; legacy rows used the derived id convention.
+  const paymentId = usage.paymentId ?? usage.id.replace("use_", "pay_");
   const payment = paymentMap.get(paymentId);
 
   if (!payment) {
@@ -311,6 +312,7 @@ export function getDetailedAnalytics(
 
   return {
     aggregation,
+    dailySettledSpendByNetwork: buildDailySettledSpendByNetwork(payments),
     records: detailedRecords,
     pagination: {
       limit,
