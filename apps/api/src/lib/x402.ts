@@ -11,6 +11,7 @@ import type { HTTPRequestContext } from "@x402/core/server";
 import type { PaymentPayload } from "@x402/core/types";
 import {
   assertPriceMatch,
+  assertSafePriceUnits,
   buildChallengeAmountUnits,
   getProviderById,
   getProviderPriceUnits,
@@ -42,6 +43,29 @@ import {
 } from "./payment-evidence.js";
 
 type RouteMode = "search" | "news" | "scrape";
+
+export interface X402ChallengeInput {
+  providerId: string;
+  catalogPriceMicroUsd: number;
+}
+
+/**
+ * Build the integer challenge amount only when the supplied catalog price is
+ * safe and matches the provider's current catalog entry.
+ */
+export function buildX402Challenge(input: X402ChallengeInput): {
+  providerId: string;
+  amountMicroUsd: number;
+} {
+  assertSafePriceUnits(input.catalogPriceMicroUsd);
+  const expectedMicroUsd = getProviderPriceUnits(input.providerId);
+  assertPriceMatch(input.catalogPriceMicroUsd, expectedMicroUsd);
+
+  return {
+    providerId: input.providerId,
+    amountMicroUsd: input.catalogPriceMicroUsd
+  };
+}
 type EvidenceRequest = Request & {
   paymentEvidencePersisted?: boolean;
 };
@@ -185,7 +209,7 @@ function demoMode402Middleware(req: Request, res: Response, next: NextFunction) 
       setPaymentEvidence(req, buildDemoPaymentEvidence(req));
     } catch (error) {
       return next(error);
-  }
+    }
     return next();
   }
 
