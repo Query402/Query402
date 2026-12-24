@@ -256,11 +256,15 @@ type BudgetGateModule = typeof import("./sponsorship.js");
 
 let BudgetGate: BudgetGateModule["BudgetGate"];
 let evaluateBudgetGate: BudgetGateModule["evaluateBudgetGate"];
+let evaluateSponsorshipEligibility: BudgetGateModule["evaluateSponsorshipEligibility"];
+let fetchSponsorshipPreview: BudgetGateModule["fetchSponsorshipPreview"];
 
 before(async () => {
   const mod = await import("./sponsorship.js");
   BudgetGate = mod.BudgetGate;
   evaluateBudgetGate = mod.evaluateBudgetGate;
+  evaluateSponsorshipEligibility = mod.evaluateSponsorshipEligibility;
+  fetchSponsorshipPreview = mod.fetchSponsorshipPreview;
 });
 
 function makePreview(overrides: Partial<SponsorshipPreview> = {}): SponsorshipPreview {
@@ -442,5 +446,210 @@ describe("BudgetGate", () => {
     gate.reset();
     assert.strictEqual(gate.decision.allowed, false);
     assert.strictEqual(gate.decision.reason, null);
+    assert.strictEqual(gate.preview, null);
+    assert.strictEqual(gate.eligibility.state, "unavailable");
+  });
+});
+
+describe("evaluateSponsorshipEligibility", () => {
+  test("projects an eligible preview with mode, provider and remaining allowance", () => {
+    const eligibility = evaluateSponsorshipEligibility(makePreview());
+
+    assert.strictEqual(eligibility.state, "eligible");
+    assert.strictEqual(eligibility.label, "Eligible");
+    assert.strictEqual(eligibility.mode, "search");
+    assert.strictEqual(eligibility.provider, "search.basic");
+    assert.strictEqual(eligibility.providerName, "Search Basic");
+    assert.strictEqual(eligibility.remainingAllowanceUsd, 1);
+    assert.match(eligibility.nextAction, /cannot issue a grant or submit a query/);
+  });
+
+  test("treats an exact remaining budget as eligible and one micro-unit more as insufficient", () => {
+    const exact = evaluateSponsorshipEligibility(
+      makePreview({
+        quotedPriceUsd: 0.01,
+        perWalletBudget: {
+          limitUsd: 0.01,
+          spentUsd: 0,
+          remainingUsd: 0.01,
+          windowStart: "2026-09-30"
+        }
+      })
+    );
+    assert.strictEqual(exact.state, "eligible");
+    assert.strictEqual(exact.remainingAllowanceUsd, 0.01);
+
+    const over = evaluateSponsorshipEligibility(
+      makePreview({
+        quotedPriceUsd: 0.010001,
+        perWalletBudget: {
+          limitUsd: 0.01,
+          spentUsd: 0,
+          remainingUsd: 0.01,
+          windowStart: "2026-09-30"
+        }
+      })
+    );
+    assert.strictEqual(over.state, "insufficient_budget");
+    assert.match(over.nextAction, /wallet payment/);
+  });
+
+  test("reports insufficient budget for exhausted allowance and price denial", () => {
+    const exhausted = evaluateSponsorshipEligibility(
+      makePreview({
+        available: false,
+        decision: "denied_budget_exceeded",
+        reason: "wallet_budget_exceeded",
+        perWalletBudget: { limitUsd: 1, spentUsd: 1, remainingUsd: 0, windowStart: "2026-09-30" }
+      })
+    );
+    assert.strictEqual(exhausted.state, "insufficient_budget");
+
+    const priceDenied = evaluateSponsorshipEligibility(
+      makePreview({
+        available: false,
+        decision: "denied_price_exceeded",
+        reason: "price_exceeds_grant",
+        priceFitsGrant: false
+      })
+    );
+    assert.strictEqual(priceDenied.state, "insufficient_budget");
+  });
+
+  test("reports restricted for provider policy denials and grant restrictions", () => {
+    const wrongProvider = evaluateSponsorshipEligibility(
+      makePreview({
+        available: false,
+        decision: "denied_wrong_provider",
+        reason: "unknown_provider"
+      })
+    );
+    assert.strictEqual(wrongProvider.state, "restricted");
+    assert.match(wrongProvider.nextAction, /match the grant restriction/);
+
+    const providerLocked = evaluateSponsorshipEligibility(
+      makePreview({
+        available: true,
+        grant: {
+          maxAmountUsd: 1,
+          ttlSeconds: 300,
+          expiresInSeconds: 300,
+          restrictions: { mode: null, providerId: "search.pro" }
+        }
+      })
+    );
+    assert.strictEqual(providerLocked.state, "restricted");
+
+    const modeLocked = evaluateSponsorshipEligibility(
+      makePreview({
+        available: true,
+        grant: {
+          maxAmountUsd: 1,
+          ttlSeconds: 300,
+          expiresInSeconds: 300,
+          restrictions: { mode: "news", providerId: null }
+        }
+      })
+    );
+    assert.strictEqual(modeLocked.state, "restricted");
+  });
+
+  test("reports unavailable for unavailable storage, disabled sponsorship and preview errors", () => {
+    const storage = evaluateSponsorshipEligibility(
+      makePreview({
+        storageAvailable: false,
+        available: false,
+        decision: "denied_storage_unavailable",
+        reason: "sponsorship_storage_unavailable"
+      })
+    );
+    assert.strictEqual(storage.state, "unavailable");
+    assert.match(storage.nextAction, /Retry/);
+
+    const disabled = evaluateSponsorshipEligibility(
+      makePreview({
+        sponsorshipEnabled: false,
+        available: false,
+        decision: "denied_sponsorship_disabled",
+        reason: "sponsorship_disabled"
+      })
+    );
+    assert.strictEqual(disabled.state, "unavailable");
+    assert.match(disabled.nextAction, /wallet payment/);
+
+    const errored = evaluateSponsorshipEligibility(null, "network down");
+    assert.strictEqual(errored.state, "unavailable");
+    assert.match(errored.summary, /network down/);
+
+    const empty = evaluateSponsorshipEligibility(null);
+    assert.strictEqual(empty.state, "unavailable");
+  });
+});
+
+describe("sponsorship preview eligibility lifecycle", () => {
+  test("resets outdated preview data immediately and ignores stale responses", () => {
+    const gate = new BudgetGate();
+    const firstId = gate.beginRequest();
+    gate.applyResponse(firstId, makePreview({ available: true }));
+    assert.strictEqual(gate.eligibility.state, "eligible");
+    assert.ok(gate.preview);
+
+    // Editing mode/provider starts a new request: old preview is gone now.
+    const secondId = gate.beginRequest();
+    assert.strictEqual(gate.preview, null);
+    assert.strictEqual(gate.eligibility.state, "unavailable");
+    assert.strictEqual(gate.decision.allowed, false);
+
+    // A late response for the older request must not restore the old preview.
+    gate.applyResponse(firstId, makePreview({ available: true }));
+    assert.strictEqual(gate.preview, null);
+    assert.strictEqual(gate.eligibility.state, "unavailable");
+    assert.strictEqual(gate.decision.allowed, false);
+
+    gate.applyResponse(
+      secondId,
+      makePreview({
+        available: false,
+        decision: "denied_wrong_provider",
+        reason: "unknown_provider"
+      })
+    );
+    assert.strictEqual(gate.eligibility.state, "restricted");
+    assert.strictEqual(gate.decision.allowed, false);
+  });
+
+  test("a preview call only hits the read-only preview endpoint and cannot issue a grant or query", async () => {
+    const requests: Array<{ url: string; init: RequestInit | undefined }> = [];
+    globalThis.fetch = (async (url: string | URL | Request, init?: RequestInit) => {
+      requests.push({ url: String(url), init });
+      return jsonResponse(makePreview({ available: true, decision: "allowed" }));
+    }) as typeof fetch;
+
+    const preview = await fetchSponsorshipPreview({
+      apiBaseUrl: BASE,
+      wallet: PAYER,
+      mode: "search",
+      provider: "search.basic"
+    });
+    const eligibility = evaluateSponsorshipEligibility(preview, null);
+
+    assert.strictEqual(eligibility.state, "eligible");
+    assert.strictEqual(requests.length, 1);
+    assert.strictEqual(requests[0].url, `${BASE}/api/sponsorship/preview`);
+    assert.strictEqual(requests[0].init?.method, "POST");
+    const body = JSON.parse(String(requests[0].init?.body));
+    assert.deepEqual(Object.keys(body).sort(), ["mode", "provider", "wallet"]);
+    assert.equal(body.wallet, PAYER);
+    assert.ok(
+      requests.every(
+        (request) =>
+          !request.url.endsWith("/api/sponsorship/grants") &&
+          !request.url.endsWith("/api/sponsorship/challenge") &&
+          !request.url.endsWith("/api/paid/run")
+      )
+    );
+    const headers = new Headers(requests[0].init?.headers);
+    assert.equal(headers.get("X-Sponsorship-Grant"), null);
+    assert.equal(headers.get("Idempotency-Key"), null);
   });
 });

@@ -16,6 +16,7 @@
     "demo": "tsx src/demo.ts",
     "demo:transcript": "tsx src/transcript.ts",
     "validate:real": "tsx src/validate-real.ts",
+    "validate:receipts": "tsx src/validate-receipts.ts",
     "build": "tsc -p tsconfig.json",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "vitest run --test-timeout=30000",
