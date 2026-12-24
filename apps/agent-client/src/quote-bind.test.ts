@@ -167,7 +167,7 @@ describe("fetchWithQuoteBoundPayment / runPaidQuery quote binding", () => {
         );
       }
       calls += 1;
-      if (calls <= 2) {
+      if (calls === 1) {
         return challengeResponse(paymentRequired);
       }
       return new Response(JSON.stringify({ ok: true, result: { priceUsd: PRICE_USD } }), {

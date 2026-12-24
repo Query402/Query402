@@ -3231,3 +3231,69 @@ body {
   color: #90a4c0;
   font-size: 0.68rem;
 }
+
+.comparison-panel {
+  display: grid;
+  gap: 0.6rem;
+  margin-top: 0.8rem;
+}
+
+.comparison-picker,
+.comparison-result {
+  display: grid;
+  gap: 0.5rem;
+}
+
+.comparison-picker-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  align-items: center;
+  justify-content: space-between;
+  border: 1px solid rgba(130, 161, 200, 0.2);
+  border-radius: 11px;
+  background: rgba(12, 17, 27, 0.72);
+  padding: 0.55rem 0.62rem;
+}
+
+.comparison-slot-buttons,
+.comparison-metrics,
+.comparison-badges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+.comparison-metrics,
+.comparison-badges,
+.comparison-list {
+  color: #90a4c0;
+  font-size: 0.78rem;
+}
+
+.comparison-list {
+  margin: 0;
+  padding-left: 1rem;
+  overflow-wrap: anywhere;
+}
+
+.comparison-list a {
+  color: #7fdbff;
+  text-decoration: none;
+}
+
+.source-badge {
+  border: 1px solid currentColor;
+  border-radius: 999px;
+  color: #f5c451;
+  font-size: 0.68rem;
+  padding: 0.1rem 0.45rem;
+}
+
+.source-badge.live {
+  color: #37e0af;
+}
+
+.source-badge.unavailable {
+  color: #ff6b6b;
+}
