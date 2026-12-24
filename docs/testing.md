@@ -35,6 +35,9 @@ node scripts/check-static-assets.mjs
 - Dynamic provider pricing for all paid modes
 - Demo-mode 402 challenge and paid retry semantics without live credentials
 - Agent-client URL construction and error handling
+- Local Agent CLI paid-query fixture server (`apps/agent-client/src/fixture-server.ts`) modeling repeatable `unpaid_challenged -> approved -> settled -> result_delivered` transitions on `stellar:testnet` without live RPC or wallet keys:
+  - Run via CLI: `npm run cli -- fixture-check [--scenario all|happy|decline|retry|delayed] [--json]`
+  - Failure behaviors: declined approvals/settlements return structured `PaidRouteErrorCode` payloads (`payment_invalid`, `payment_failed`, `unauthorized`) and stop before result delivery; transient `429`/`503` failures transition to `retry_required` and recover on retry while deduplicating settled `Idempotency-Key` replays; delayed stage responses honor `AbortSignal` timeouts cleanly.
 - Provider registry, scrape URL safety, sponsorship, and idempotency behavior
 
 ## Determinism and isolation

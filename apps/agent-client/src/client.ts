@@ -19,6 +19,7 @@ import {
 
 export { QuoteBindError, buildRequestedQuote, assertChallengeMatchesQuote };
 export * from "./session-ledger.js";
+export * from "./fixture-server.js";
 export type { RequestedQuote };
 
 export class ChallengeMismatchError extends Error {
@@ -59,7 +60,8 @@ function isRedirectStatus(status: number): boolean {
 export async function fetchValidatedChallenge(
   endpoint: string,
   fetchFn: typeof fetch = fetch,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  overrides?: { network?: string; asset?: string; maxPriceUsd?: number }
 ): Promise<PaymentRequired> {
   const probe = await fetchFn(endpoint, { method: "GET", signal });
   if (probe.status !== 402) {
@@ -86,9 +88,9 @@ export async function fetchValidatedChallenge(
     challenge,
     {
       provider: new URL(endpoint).searchParams.get("provider") ?? "",
-      network: config.STELLAR_NETWORK,
-      asset: config.X402_ASSET,
-      maxPriceUsd: config.X402_MAX_PRICE_USD
+      network: overrides?.network ?? config.STELLAR_NETWORK,
+      asset: overrides?.asset ?? config.X402_ASSET,
+      maxPriceUsd: overrides?.maxPriceUsd ?? config.X402_MAX_PRICE_USD
     },
     endpoint
   );
@@ -176,12 +178,19 @@ export type RunPaidQueryDeps = {
   nowMs?: number;
   /** Receives metadata-only progress events; observer exceptions are isolated. */
   observer?: PaidQueryObserver;
+  /** Optional base URL & expectation overrides for local fixture integration tests. */
+  apiBaseUrl?: string;
+  demoMode?: boolean;
+  expectedNetwork?: string;
+  expectedAsset?: string;
+  maxPriceUsd?: number;
 };
 
 async function resolveQuoteFromCatalog(
   provider: string,
   fetchFn: typeof fetch,
-  apiBaseUrl: string
+  apiBaseUrl: string,
+  overrides?: { network?: string; asset?: string }
 ): Promise<RequestedQuote> {
   const response = await fetchFn(`${apiBaseUrl}/api/providers`);
   if (!response.ok) {
@@ -195,8 +204,9 @@ async function resolveQuoteFromCatalog(
     throw new Error(`Provider "${provider}" was not found in the catalog`);
   }
 
-  const network = config.STELLAR_NETWORK;
-  const asset = config.X402_ASSET ?? getUsdcAddress(network as `${string}:${string}`);
+  const network = overrides?.network ?? config.STELLAR_NETWORK;
+  const asset =
+    overrides?.asset ?? config.X402_ASSET ?? getUsdcAddress(network as `${string}:${string}`);
   return buildRequestedQuote({
     provider: match.id,
     priceUsd: match.priceUsd,
@@ -367,9 +377,9 @@ async function runPaidQueryInternal(
   progress: ProgressReporter
 ) {
   const fetchFn = deps.fetch ?? fetch;
-  const endpoint = buildPaidQueryEndpoint(input);
-  const apiBaseUrl = config.API_BASE_URL;
-  const isDemoMode = config.DEMO_MODE === "true";
+  const apiBaseUrl = deps.apiBaseUrl ?? config.API_BASE_URL;
+  const endpoint = buildPaidQueryEndpoint({ ...input, apiBaseUrl });
+  const isDemoMode = deps.demoMode ?? config.DEMO_MODE === "true";
 
   if (!isDemoMode && !config.DEMO_CLIENT_SECRET_KEY && !deps.createPaymentHeaders) {
     throw new Error("DEMO_CLIENT_SECRET_KEY is required when DEMO_MODE is false");
@@ -379,7 +389,10 @@ async function runPaidQueryInternal(
   if (!isDemoMode && !quote) {
     try {
       quote = await progress.stage("catalog", () =>
-        resolveQuoteFromCatalog(input.provider, fetchFn, apiBaseUrl)
+        resolveQuoteFromCatalog(input.provider, fetchFn, apiBaseUrl, {
+          network: deps.expectedNetwork,
+          asset: deps.expectedAsset
+        })
       );
     } catch (error) {
       if (input.signal?.aborted) throw error;
@@ -426,7 +439,7 @@ async function runPaidQueryInternal(
         );
       }
 
-      const network = config.STELLAR_NETWORK;
+      const network = deps.expectedNetwork ?? config.STELLAR_NETWORK;
       const secretKey = config.DEMO_CLIENT_SECRET_KEY;
       if (!secretKey && !deps.createWallet && !deps.createPaymentHeaders) {
         throw new Error("DEMO_CLIENT_SECRET_KEY is required when DEMO_MODE is false");
@@ -437,7 +450,11 @@ async function runPaidQueryInternal(
       // challenge; on mismatch it throws and the signer below is never
       // constructed.
       const validatedChallenge = await progress.stage("challenge", () =>
-        fetchValidatedChallenge(endpoint, fetchFn, input.signal)
+        fetchValidatedChallenge(endpoint, fetchFn, input.signal, {
+          network: deps.expectedNetwork,
+          asset: deps.expectedAsset,
+          maxPriceUsd: deps.maxPriceUsd
+        })
       );
 
       const client = await progress.stage("wallet", async () => {

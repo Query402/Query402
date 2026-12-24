@@ -172,6 +172,17 @@ describe("progress output and offline preview command", () => {
       const textSummary = await runCli("transcript-summary", transcriptPath);
       expect(textSummary.code).toBe(0);
       expect(textSummary.stdout).toContain("Query402 Transcript Summary");
+
+      const fixtureJson = await runCli("fixture-check", "--scenario", "happy", "--json");
+      expect(fixtureJson.code).toBe(0);
+      expect(JSON.parse(fixtureJson.stdout)).toMatchObject({
+        ok: true,
+        network: "stellar:testnet"
+      });
+
+      const badScenario = await runCli("fixture-check", "--scenario", "nope");
+      expect(badScenario.code).toBe(2);
+      expect(badScenario.stderr).toContain("Unknown --scenario");
     } finally {
       if (previousKey === undefined) delete process.env.DEMO_CLIENT_SECRET_KEY;
       else process.env.DEMO_CLIENT_SECRET_KEY = previousKey;

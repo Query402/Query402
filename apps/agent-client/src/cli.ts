@@ -4,6 +4,11 @@ import { compareFixtureFiles, exitCodeFor, formatJson, formatText } from "./chal
 import type { PaidQueryProgressEvent } from "./client.js";
 import { formatBatchPreview, previewBatch } from "./preview.js";
 import { formatTranscriptSummary, summarizeTranscriptFile } from "./transcript-summary.js";
+import {
+  formatFixtureCheckSummary,
+  isFixtureCheckScenario,
+  runFixtureCheckSuite
+} from "./fixture-runner.js";
 
 export type QueryMode = "search" | "news" | "scrape";
 
@@ -49,6 +54,9 @@ function usage() {
   console.log("  npm run cli -- transcript-summary <receipts.jsonl> [--json]");
   console.log(
     "  npm run cli -- preview --catalog <catalog.json> --batch <batch.json> [--limit USD] [--json]"
+  );
+  console.log(
+    "  npm run cli -- fixture-check [--scenario all|happy|decline|retry|delayed] [--json]"
   );
   console.log("Options:");
   console.log("  --help, -h         Show this help and exit");
@@ -171,6 +179,22 @@ async function main() {
     );
     console.log(receiptMode ? JSON.stringify(preview, null, 2) : formatBatchPreview(preview));
     if (preview.invalidRows > 0) process.exitCode = 1;
+    return;
+  }
+
+  if (modeArg === "fixture-check") {
+    const scenarioArg = readArg("--scenario", args) ?? "all";
+    if (!isFixtureCheckScenario(scenarioArg)) {
+      console.error(
+        `Unknown --scenario "${scenarioArg}". Expected all|happy|decline|retry|delayed.`
+      );
+      process.exit(2);
+    }
+    const summary = await runFixtureCheckSuite(scenarioArg);
+    console.log(
+      receiptMode ? JSON.stringify(summary, null, 2) : formatFixtureCheckSummary(summary)
+    );
+    if (!summary.ok) process.exit(1);
     return;
   }
 
