@@ -132,7 +132,13 @@ app.use(
 
       callback(new Error(`CORS blocked for origin: ${origin}`));
     },
-    exposedHeaders: ["payment-required", "payment-response", "x-payment-response"]
+    exposedHeaders: [
+      "payment-required",
+      "payment-response",
+      "x-payment-response",
+      "etag",
+      "x-query402-result-version"
+    ]
   })
 );
 app.use(securityHeaders());

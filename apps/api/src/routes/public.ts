@@ -17,14 +17,26 @@ import { isSchemaCurrent } from "../lib/storage/sqlite/store.js";
 import { buildUsageEventsCsv } from "../lib/analytics-csv.js";
 import { registry } from "../providers/index.js";
 import type { UsageEventCursor } from "../lib/storage/types.js";
+import {
+  PRIVATE_RESULT_CACHE_CONTROL,
+  PRIVATE_RESULT_VARY,
+  RESULT_VERSION_HEADER,
+  extractResultCallerKey,
+  getVersionedQueryResult,
+  ifNoneMatchMatchesEtag,
+  isAuthorizedForResult,
+  isValidTraceId,
+  toVersionedResultEnvelope
+} from "../lib/conditional-results.js";
 
 export const publicRouter = Router();
 
-// Conditional GET is a catalog-only feature. Dropping the validator on other
-// public routes prevents Express's automatic ETag handling from turning an
-// unrelated request (for example If-None-Match: *) into a 304.
+// Conditional GET is supported only on the catalog and versioned result routes.
+// Dropping the validator on other public routes prevents Express's automatic
+// ETag handling from turning an unrelated request (for example If-None-Match: *)
+// into a 304.
 publicRouter.use((req, _res, next) => {
-  if (req.path !== "/api/catalog") {
+  if (req.path !== "/api/catalog" && !req.path.startsWith("/api/results/")) {
     delete req.headers["if-none-match"];
   }
   next();
@@ -389,4 +401,60 @@ const DEMO_SCENARIO_MANIFEST: DemoScenarioManifest = {
 
 publicRouter.get("/api/scenarios", (_req, res) => {
   res.json(DEMO_SCENARIO_MANIFEST);
+});
+
+/**
+ * Conditional, versioned query result retrieval.
+ *
+ * Enforces payer authorization before evaluating If-None-Match so an
+ * unauthorized caller cannot probe whether an ETag matches via 304.
+ * Authorized responses use private revalidation headers so shared proxies
+ * never cache paid results while private clients can revalidate with ETags.
+ */
+publicRouter.get("/api/results/:traceId", (req, res) => {
+  const traceId = typeof req.params.traceId === "string" ? req.params.traceId.trim() : "";
+  if (!isValidTraceId(traceId)) {
+    res.set("Cache-Control", "no-store");
+    return res.status(400).json({
+      error: "Invalid traceId parameter",
+      errorCode: "invalid_trace_id"
+    });
+  }
+
+  const callerKey = extractResultCallerKey(req);
+  if (!callerKey) {
+    res.set("Cache-Control", "no-store");
+    return res.status(401).json({
+      error: "Authorization required to read query results",
+      errorCode: "unauthorized"
+    });
+  }
+
+  const record = getVersionedQueryResult(traceId);
+  if (!record) {
+    res.set("Cache-Control", "no-store");
+    return res.status(404).json({
+      error: "Query result not found",
+      errorCode: "result_not_found"
+    });
+  }
+
+  if (!isAuthorizedForResult(record, callerKey)) {
+    res.set("Cache-Control", "no-store");
+    return res.status(403).json({
+      error: "Caller is not authorized to read this query result",
+      errorCode: "forbidden"
+    });
+  }
+
+  res.set("Cache-Control", PRIVATE_RESULT_CACHE_CONTROL);
+  res.set("Vary", PRIVATE_RESULT_VARY);
+  res.set("ETag", record.etag);
+  res.set(RESULT_VERSION_HEADER, String(record.version));
+
+  if (ifNoneMatchMatchesEtag(req.headers["if-none-match"], record.etag)) {
+    return res.status(304).end();
+  }
+
+  return res.status(200).json(toVersionedResultEnvelope(record));
 });

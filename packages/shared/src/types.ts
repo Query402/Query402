@@ -572,3 +572,14 @@ export interface SponsorshipPreview {
   globalBudget: SponsorshipPreviewBudget;
   reason?: string;
 }
+
+export type ConditionalQueryResultErrorCode =
+  "unauthorized" | "forbidden" | "result_not_found" | "invalid_trace_id";
+
+export interface VersionedQueryResultEnvelope<T = unknown> {
+  traceId: string;
+  version: number;
+  etag: string;
+  updatedAt: string;
+  data: T;
+}

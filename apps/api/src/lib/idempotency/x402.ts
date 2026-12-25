@@ -15,7 +15,12 @@ import {
   completeIdempotency,
   respondIdempotencyGate
 } from "./route.js";
-import { getResponseByPaymentProof, savePaymentProofResponse } from "./service.js";
+import {
+  getResponseByPaymentProof,
+  isIdempotencyStorageAvailable,
+  savePaymentProofResponse
+} from "./service.js";
+import { RESULT_VERSION_HEADER, saveVersionedQueryResult } from "../conditional-results.js";
 import { getProviderById } from "../pricing.js";
 import {
   PaymentProofError,
@@ -181,6 +186,16 @@ export async function handlePaidX402Route(
 
     if (proofKey) {
       savePaymentProofResponse(proofKey, body, requestHash);
+    }
+
+    if (isIdempotencyStorageAvailable()) {
+      const versioned = saveVersionedQueryResult({
+        traceId: result.traceId,
+        ownerKey: fingerprint.payer,
+        payload: body
+      });
+      res.set("ETag", versioned.etag);
+      res.set(RESULT_VERSION_HEADER, String(versioned.version));
     }
 
     completeIdempotency(req, fingerprint, 200, body);

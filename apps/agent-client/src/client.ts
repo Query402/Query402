@@ -4,7 +4,7 @@ import { decodePaymentRequiredHeader } from "@x402/core/http";
 import { createEd25519Signer, getUsdcAddress } from "@x402/stellar";
 import { ExactStellarScheme } from "@x402/stellar/exact/client";
 import { buildPaymentProofLinks } from "@query402/shared";
-import type { PaymentProofLinks } from "@query402/shared";
+import type { PaymentProofLinks, VersionedQueryResultEnvelope } from "@query402/shared";
 import { nanoid } from "nanoid";
 import { validateChallengeAgainstConfig, type ChallengeMismatch } from "./challenge.js";
 import { config } from "./config.js";
@@ -518,9 +518,154 @@ async function runPaidQueryInternal(
     ok: response.ok,
     isDemoMode,
     paymentResponse: response.headers.get("payment-response"),
+    etag: response.headers.get("etag"),
     id: idempotencyKey,
     body: json,
     proofLinks,
     quote
   };
+}
+
+/**
+ * Typed error raised when conditional query result retrieval is rejected
+ * (401 unauthorized, 403 forbidden, 404 missing, or unexpected failure).
+ * Never includes raw payer or authorization header values.
+ */
+export class ConditionalResultError extends Error {
+  readonly name = "ConditionalResultError";
+  readonly status: number;
+  readonly errorCode: string;
+
+  constructor(status: number, errorCode: string, message: string) {
+    super(message);
+    this.status = status;
+    this.errorCode = errorCode;
+  }
+}
+
+export type ConditionalQueryResultResponse<T = unknown> =
+  | {
+      ok: true;
+      status: 304;
+      notModified: true;
+      etag: string | null;
+      version: number | null;
+      cacheControl: string | null;
+    }
+  | {
+      ok: true;
+      status: 200;
+      notModified: false;
+      etag: string | null;
+      version: number | null;
+      cacheControl: string | null;
+      body: VersionedQueryResultEnvelope<T>;
+    };
+
+function parseVersionHeader(value: string | null): number | null {
+  if (!value) {
+    return null;
+  }
+  const parsed = Number(value);
+  return Number.isInteger(parsed) && parsed > 0 ? parsed : null;
+}
+
+/**
+ * Retrieve a previously paid, versioned query result using conditional GET.
+ * Sends `x-query402-payer` for ownership verification and `If-None-Match` when
+ * an `etag` is supplied so unchanged results return HTTP 304 without re-sending
+ * the payload.
+ */
+export async function fetchConditionalQueryResult<T = unknown>(
+  input: {
+    traceId: string;
+    payer: string;
+    etag?: string;
+    apiBaseUrl?: string;
+    signal?: AbortSignal;
+  },
+  deps: { fetch?: typeof fetch } = {}
+): Promise<ConditionalQueryResultResponse<T>> {
+  const traceId = input.traceId.trim();
+  if (!traceId) {
+    throw new ConditionalResultError(400, "invalid_trace_id", "traceId is required");
+  }
+
+  const payer = input.payer.trim();
+  if (!payer) {
+    throw new ConditionalResultError(401, "unauthorized", "payer is required to read results");
+  }
+
+  const fetchFn = deps.fetch ?? fetch;
+  const apiBaseUrl = (input.apiBaseUrl ?? config.API_BASE_URL).replace(/\/+$/, "");
+  const endpoint = `${apiBaseUrl}/api/results/${encodeURIComponent(traceId)}`;
+  const headers: Record<string, string> = {
+    "x-query402-payer": payer
+  };
+  if (input.etag?.trim()) {
+    headers["If-None-Match"] = input.etag.trim();
+  }
+
+  let response: Response;
+  try {
+    response = await fetchFn(endpoint, {
+      method: "GET",
+      headers,
+      signal: input.signal
+    });
+  } catch (error) {
+    if (input.signal?.aborted) {
+      throw error;
+    }
+    if (isNetworkFailure(error)) {
+      throw new Error(formatNetworkFailure(error, apiBaseUrl), { cause: error });
+    }
+    throw error;
+  }
+
+  const etag = response.headers.get("etag");
+  const version = parseVersionHeader(response.headers.get("x-query402-result-version"));
+  const cacheControl = response.headers.get("cache-control");
+
+  if (response.status === 304) {
+    return {
+      ok: true,
+      status: 304,
+      notModified: true,
+      etag,
+      version,
+      cacheControl
+    };
+  }
+
+  if (response.status === 200) {
+    const body = (await response.json()) as VersionedQueryResultEnvelope<T>;
+    return {
+      ok: true,
+      status: 200,
+      notModified: false,
+      etag: etag ?? body.etag ?? null,
+      version: version ?? body.version ?? null,
+      cacheControl,
+      body
+    };
+  }
+
+  const errorPayload = (await response.json().catch(() => null)) as {
+    error?: string;
+    errorCode?: string;
+  } | null;
+  const errorCode =
+    errorPayload?.errorCode ??
+    (response.status === 401
+      ? "unauthorized"
+      : response.status === 403
+        ? "forbidden"
+        : response.status === 404
+          ? "result_not_found"
+          : "result_fetch_failed");
+  const message =
+    errorPayload?.error ?? `Conditional result retrieval failed with HTTP ${response.status}`;
+
+  throw new ConditionalResultError(response.status, errorCode, message);
 }
