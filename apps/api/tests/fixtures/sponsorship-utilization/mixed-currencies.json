@@ -1,0 +1,91 @@
+{
+  "description": "Multiple budgets across USDC, XLM, EURC, and default USD with fractional amounts that would drift under naive floating-point addition.",
+  "window": {
+    "from": "2026-12-21",
+    "to": "2026-12-21"
+  },
+  "payments": [
+    {
+      "id": "pay_usdc_1",
+      "endpoint": "/x402/search",
+      "providerId": "search.basic",
+      "amountUsd": 0.1,
+      "amount": "0.100000",
+      "asset": "usdc",
+      "network": "stellar-testnet",
+      "payToAddress": "GBPAYTO0000000000000000000000000000000000000000000000000",
+      "facilitatorUrl": "https://facilitator.example.test",
+      "payerPublicKey": "GWALLETMULTI10000000000000000000000000000000000000000001",
+      "status": "settled",
+      "transactionHash": "tx_usdc_1",
+      "paymentSource": "sponsored",
+      "sponsorshipGrantId": "grant_usdc_1",
+      "createdAt": "2026-12-21T01:00:00.000Z"
+    },
+    {
+      "id": "pay_usdc_2",
+      "endpoint": "/x402/search",
+      "providerId": "search.basic",
+      "amountUsd": 0.2,
+      "amount": "0.200000",
+      "asset": "USDC",
+      "network": "stellar-testnet",
+      "payToAddress": "GBPAYTO0000000000000000000000000000000000000000000000000",
+      "facilitatorUrl": "https://facilitator.example.test",
+      "payerPublicKey": "GWALLETMULTI10000000000000000000000000000000000000000001",
+      "status": "settled",
+      "transactionHash": "tx_usdc_2",
+      "paymentSource": "sponsored",
+      "sponsorshipGrantId": "grant_usdc_2",
+      "createdAt": "2026-12-21T02:00:00.000Z"
+    },
+    {
+      "id": "pay_xlm_1",
+      "endpoint": "/x402/news",
+      "providerId": "news.fast",
+      "amountUsd": 1.250001,
+      "amount": "1.250001",
+      "asset": "XLM",
+      "network": "stellar-testnet",
+      "payToAddress": "GBPAYTO0000000000000000000000000000000000000000000000000",
+      "facilitatorUrl": "https://facilitator.example.test",
+      "payerPublicKey": "GWALLETMULTI10000000000000000000000000000000000000000001",
+      "status": "verified",
+      "paymentSource": "sponsored",
+      "sponsorshipGrantId": "grant_xlm_1",
+      "createdAt": "2026-12-21T03:00:00.000Z"
+    },
+    {
+      "id": "pay_eurc_1",
+      "endpoint": "/x402/scrape",
+      "providerId": "scrape.page",
+      "amountUsd": 0.003333,
+      "amount": "0.003333",
+      "asset": "EURC",
+      "network": "stellar-testnet",
+      "payToAddress": "GBPAYTO0000000000000000000000000000000000000000000000000",
+      "facilitatorUrl": "https://facilitator.example.test",
+      "payerPublicKey": "GWALLETMULTI20000000000000000000000000000000000000000002",
+      "status": "failed",
+      "paymentSource": "sponsored",
+      "sponsorshipGrantId": "grant_eurc_1",
+      "createdAt": "2026-12-21T04:00:00.000Z"
+    },
+    {
+      "id": "pay_default_usd",
+      "endpoint": "/x402/search",
+      "providerId": "search.basic",
+      "amountUsd": 0.000125,
+      "network": "stellar-testnet",
+      "payToAddress": "GBPAYTO0000000000000000000000000000000000000000000000000",
+      "facilitatorUrl": "https://facilitator.example.test",
+      "payerPublicKey": "GWALLETMULTI20000000000000000000000000000000000000000002",
+      "status": "settled",
+      "transactionHash": "tx_default_usd",
+      "paymentSource": "sponsored",
+      "sponsorshipGrantId": "grant_usd_1",
+      "createdAt": "2026-12-21T05:00:00.000Z"
+    }
+  ],
+  "releaseEvents": []
+}

@@ -1,4 +1,8 @@
 import fs from "node:fs";
+import {
+  buildSponsorshipUtilizationReport,
+  type SponsorshipUtilizationOptions
+} from "./analytics-sponsorship-utilization.js";
 import path from "node:path";
 import { nanoid } from "nanoid";
 import type {
@@ -8,6 +12,7 @@ import type {
   PrivacySafeAnalyticsResponse,
   DetailedAnalyticsResponse,
   PaymentFailureBreakdown,
+  SponsorshipUtilizationReport,
   QueryMode,
   PaymentSource,
   ProviderExecutionMetadata,
@@ -189,6 +194,18 @@ export async function getReconciliationReport(
 
 export async function getDailySettledSpend(options?: DailySettledSpendQueryOptions) {
   return getStorageRepository().getDailySettledSpend(options);
+}
+
+/**
+ * Build a sponsorship utilization report over a bounded UTC time window.
+ * Reads payment attempts from the active storage repository so both memory
+ * and SQLite backends produce identical exact micro-unit totals.
+ */
+export async function getSponsorshipUtilization(
+  options?: SponsorshipUtilizationOptions
+): Promise<SponsorshipUtilizationReport> {
+  const attempts = await getStorageRepository().getPaymentAttempts();
+  return buildSponsorshipUtilizationReport(attempts, options);
 }
 
 export async function persistPaidRequest(input: PersistPaidRequestInput): Promise<void> {

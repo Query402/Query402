@@ -18,6 +18,10 @@ import {
   isWithinRetention
 } from "./analytics-privacy.js";
 import { buildDailySettledSpendByNetwork } from "./analytics-daily-spend.js";
+import {
+  buildSponsorshipUtilizationReport,
+  type SponsorshipUtilizationOptions
+} from "./analytics-sponsorship-utilization.js";
 
 interface AnalyticsServiceConfig {
   retentionDays: number;
@@ -290,7 +294,8 @@ export function getDetailedAnalytics(
   usage: UsageEvent[],
   payments: PaymentAttempt[],
   cursorLimit: { cursor?: string; limit?: number } = {},
-  config: AnalyticsServiceConfig = DEFAULT_CONFIG
+  config: AnalyticsServiceConfig = DEFAULT_CONFIG,
+  options?: { sponsorshipUtilization?: SponsorshipUtilizationOptions }
 ): DetailedAnalyticsResponse {
   const limit = Math.min(cursorLimit.limit ?? config.defaultPageLimit, config.maxPageLimit);
   const paymentMap = buildPaymentMap(payments);
@@ -313,6 +318,10 @@ export function getDetailedAnalytics(
   return {
     aggregation,
     dailySettledSpendByNetwork: buildDailySettledSpendByNetwork(payments),
+    sponsorshipUtilization: buildSponsorshipUtilizationReport(
+      payments,
+      options?.sponsorshipUtilization
+    ),
     records: detailedRecords,
     pagination: {
       limit,

@@ -8,8 +8,13 @@ import {
   saveUsageEvent,
   getDetailedAnalyticsData,
   getPaymentFailureBreakdownData,
-  getDailySettledSpend
+  getDailySettledSpend,
+  getSponsorshipUtilization
 } from "../lib/persistence.js";
+import {
+  buildSponsorshipUtilizationCsv,
+  SponsorshipUtilizationWindowError
+} from "../lib/analytics-sponsorship-utilization.js";
 import {
   DEFAULT_FAILURE_WINDOW_HOURS,
   MAX_FAILURE_WINDOW_HOURS
@@ -145,11 +150,56 @@ protectedRouter.get("/x402/analytics/detailed", async (_req, res, next) => {
       });
     }
 
+    const fromParam = typeof _req.query.from === "string" ? _req.query.from : undefined;
+    const toParam = typeof _req.query.to === "string" ? _req.query.to : undefined;
+
     const analytics = getDetailedAnalyticsData(cursor, limit);
     const paymentFailures = await getPaymentFailureBreakdownData(failureWindowHours);
     const dailySettledSpendByNetwork = await getDailySettledSpend();
-    res.json({ ...analytics, paymentFailures, dailySettledSpendByNetwork });
-  } catch {
+    const sponsorshipUtilization = await getSponsorshipUtilization({
+      from: fromParam,
+      to: toParam
+    });
+    res.json({
+      ...analytics,
+      paymentFailures,
+      dailySettledSpendByNetwork,
+      sponsorshipUtilization
+    });
+  } catch (error) {
+    if (error instanceof SponsorshipUtilizationWindowError) {
+      return res.status(400).json({
+        error: "Invalid sponsorship utilization window",
+        message: error.message
+      });
+    }
+    res.status(400).json({
+      error: "Invalid analytics request"
+    });
+  }
+});
+
+protectedRouter.get("/x402/analytics/sponsorship-utilization.csv", async (req, res) => {
+  try {
+    const fromParam = typeof req.query.from === "string" ? req.query.from : undefined;
+    const toParam = typeof req.query.to === "string" ? req.query.to : undefined;
+    const report = await getSponsorshipUtilization({ from: fromParam, to: toParam });
+    const csv = buildSponsorshipUtilizationCsv(report);
+
+    res.setHeader("Content-Type", "text/csv; charset=utf-8");
+    res.setHeader(
+      "Content-Disposition",
+      'attachment; filename="query402-sponsorship-utilization.csv"'
+    );
+    res.setHeader("Cache-Control", "no-store");
+    res.send(csv);
+  } catch (error) {
+    if (error instanceof SponsorshipUtilizationWindowError) {
+      return res.status(400).json({
+        error: "Invalid sponsorship utilization window",
+        message: error.message
+      });
+    }
     res.status(400).json({
       error: "Invalid analytics request"
     });
