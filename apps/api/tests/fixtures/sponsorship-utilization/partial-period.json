@@ -1,0 +1,93 @@
+{
+  "description": "Partial-day UTC window (2026-12-20T06:00:00.000Z to 2026-12-20T18:30:00.000Z) with events before, on exact boundaries, inside, and after the window.",
+  "window": {
+    "from": "2026-12-20T06:00:00.000Z",
+    "to": "2026-12-20T18:30:00.000Z"
+  },
+  "payments": [
+    {
+      "id": "pay_before_window",
+      "endpoint": "/x402/search",
+      "providerId": "search.basic",
+      "amountUsd": 0.01,
+      "amount": "0.010000",
+      "asset": "USDC",
+      "network": "stellar-testnet",
+      "payToAddress": "GBPAYTO0000000000000000000000000000000000000000000000000",
+      "facilitatorUrl": "https://facilitator.example.test",
+      "payerPublicKey": "GWALLETALPHA00000000000000000000000000000000000000000001",
+      "status": "settled",
+      "transactionHash": "tx_before_window",
+      "paymentSource": "sponsored",
+      "sponsorshipGrantId": "grant_before",
+      "createdAt": "2026-12-20T05:59:59.999Z"
+    },
+    {
+      "id": "pay_exact_start",
+      "endpoint": "/x402/search",
+      "providerId": "search.basic",
+      "amountUsd": 0.015,
+      "amount": "0.015000",
+      "asset": "USDC",
+      "network": "stellar-testnet",
+      "payToAddress": "GBPAYTO0000000000000000000000000000000000000000000000000",
+      "facilitatorUrl": "https://facilitator.example.test",
+      "payerPublicKey": "GWALLETALPHA00000000000000000000000000000000000000000001",
+      "status": "settled",
+      "transactionHash": "tx_exact_start",
+      "paymentSource": "sponsored",
+      "sponsorshipGrantId": "grant_start",
+      "createdAt": "2026-12-20T06:00:00.000Z"
+    },
+    {
+      "id": "pay_mid_verified",
+      "endpoint": "/x402/news",
+      "providerId": "news.fast",
+      "amountUsd": 0.025,
+      "amount": "0.025000",
+      "asset": "USDC",
+      "network": "stellar-testnet",
+      "payToAddress": "GBPAYTO0000000000000000000000000000000000000000000000000",
+      "facilitatorUrl": "https://facilitator.example.test",
+      "payerPublicKey": "GWALLETALPHA00000000000000000000000000000000000000000001",
+      "status": "verified",
+      "paymentSource": "sponsored",
+      "sponsorshipGrantId": "grant_mid",
+      "createdAt": "2026-12-20T12:15:30.500Z"
+    },
+    {
+      "id": "pay_exact_end_failed",
+      "endpoint": "/x402/scrape",
+      "providerId": "scrape.page",
+      "amountUsd": 0.005,
+      "amount": "0.005000",
+      "asset": "USDC",
+      "network": "stellar-testnet",
+      "payToAddress": "GBPAYTO0000000000000000000000000000000000000000000000000",
+      "facilitatorUrl": "https://facilitator.example.test",
+      "payerPublicKey": "GWALLETBETA000000000000000000000000000000000000000000002",
+      "status": "failed",
+      "paymentSource": "sponsored",
+      "sponsorshipGrantId": "grant_end",
+      "createdAt": "2026-12-20T18:30:00.000Z"
+    },
+    {
+      "id": "pay_after_window",
+      "endpoint": "/x402/search",
+      "providerId": "search.basic",
+      "amountUsd": 0.02,
+      "amount": "0.020000",
+      "asset": "USDC",
+      "network": "stellar-testnet",
+      "payToAddress": "GBPAYTO0000000000000000000000000000000000000000000000000",
+      "facilitatorUrl": "https://facilitator.example.test",
+      "payerPublicKey": "GWALLETBETA000000000000000000000000000000000000000000002",
+      "status": "settled",
+      "transactionHash": "tx_after_window",
+      "paymentSource": "sponsored",
+      "sponsorshipGrantId": "grant_after",
+      "createdAt": "2026-12-20T18:30:00.001Z"
+    }
+  ],
+  "releaseEvents": []
+}

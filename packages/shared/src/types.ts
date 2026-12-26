@@ -459,6 +459,8 @@ export interface DetailedAnalyticsResponse {
   pagination: CursorPaginationMeta;
   /** Present on the protected endpoint; see PaymentFailureBreakdown. */
   paymentFailures?: PaymentFailureBreakdown;
+  /** Present on the detailed analytics entry point; see SponsorshipUtilizationReport. */
+  sponsorshipUtilization?: SponsorshipUtilizationReport;
 }
 
 /** `legacy` covers attempts saved before `paymentSource` existed or with a value this build does not know. */
@@ -571,4 +573,123 @@ export interface SponsorshipPreview {
   perWalletBudget: SponsorshipPreviewBudget;
   globalBudget: SponsorshipPreviewBudget;
   reason?: string;
+}
+
+export type SponsorshipBudgetScope = "global" | "wallet";
+
+/**
+ * Explicit release event emitted when a sponsorship reservation is freed
+ * (for example, when execution fails after reserving budget).
+ */
+export interface SponsorshipReleaseEvent {
+  id: string;
+  /** Wallet address whose reservation was released (also releases global budget). */
+  wallet: string;
+  /** Exact decimal amount released in the event currency (or USD when omitted). */
+  amountUsd: number;
+  /** Optional decimal amount string for exact micro-unit parsing. */
+  amount?: string;
+  /** Currency/asset code (e.g. "USDC", "XLM", "EURC", "USD"). Defaults to "USD". */
+  asset?: string;
+  /** ISO-8601 UTC timestamp when the release occurred. */
+  releasedAt: string;
+  /** Optional sponsorship grant identifier linked to the reservation. */
+  sponsorshipGrantId?: string;
+  /** Optional machine-readable reason for the release. */
+  reason?: string;
+}
+
+/**
+ * Exact per-currency sponsorship utilization totals for a single budget.
+ * Monetary totals use exact integer micro-units (1 unit = 1,000,000 micro-units)
+ * so fractional values never drift through floating-point addition.
+ */
+export interface SponsorshipUtilizationCurrencyTotals {
+  currency: string;
+  reservedCount: number;
+  reservedMicroUnits: string;
+  reservedAmount: number;
+  settledCount: number;
+  settledMicroUnits: string;
+  settledAmount: number;
+  releasedCount: number;
+  releasedMicroUnits: string;
+  releasedAmount: number;
+  /** Active/pending reservations: max(0, reserved - settled - released). */
+  outstandingMicroUnits: string;
+  outstandingAmount: number;
+  /** Net budget consumed: max(0, reserved - released). */
+  netUtilizedMicroUnits: string;
+  netUtilizedAmount: number;
+  /** settledMicroUnits / reservedMicroUnits, or null when nothing was reserved. */
+  settlementRate: number | null;
+}
+
+export interface SponsorshipBudgetUtilization {
+  /** Stable budget identifier: "global" or "wallet:<walletKey>". */
+  budgetId: string;
+  scope: SponsorshipBudgetScope;
+  /** Privacy-safe hashed wallet key for wallet budgets; null for global. */
+  walletKey: string | null;
+  /** Per-currency exact totals sorted alphabetically. Mixed currencies are never summed together. */
+  currencies: SponsorshipUtilizationCurrencyTotals[];
+}
+
+/**
+ * Flat, export-ready sponsorship utilization row (one per budget and currency),
+ * suitable for JSON or RFC 4180 CSV export.
+ */
+export interface SponsorshipUtilizationExportRow {
+  windowFrom: string;
+  windowTo: string;
+  budgetId: string;
+  scope: SponsorshipBudgetScope;
+  walletKey: string;
+  currency: string;
+  reservedCount: number;
+  reservedMicroUnits: string;
+  reservedAmount: number;
+  settledCount: number;
+  settledMicroUnits: string;
+  settledAmount: number;
+  releasedCount: number;
+  releasedMicroUnits: string;
+  releasedAmount: number;
+  outstandingMicroUnits: string;
+  outstandingAmount: number;
+  netUtilizedMicroUnits: string;
+  netUtilizedAmount: number;
+  settlementRate: number | null;
+}
+
+/**
+ * Sponsorship utilization report over a bounded UTC time window.
+ *
+ * Combines reservation, settlement, and release totals per budget (global and
+ * per-wallet) with exact integer micro-unit arithmetic, segregated by currency.
+ */
+export interface SponsorshipUtilizationReport {
+  window: {
+    from: string;
+    to: string;
+    /** True when the window does not align to full UTC calendar day boundaries. */
+    partialPeriod: boolean;
+    durationMs: number;
+  };
+  /** Per-budget breakdowns (global first, then wallet budgets sorted by budgetId). */
+  budgets: SponsorshipBudgetUtilization[];
+  /** Overall totals per currency across the global scope (never double-counts wallet+global). */
+  totalsByCurrency: SponsorshipUtilizationCurrencyTotals[];
+  /** Flat exportable breakdown rows (one per budget + currency) for JSON/CSV consumers. */
+  exportRows: SponsorshipUtilizationExportRow[];
+  /** Transparent counts of records included, excluded, deduplicated, or skipped. */
+  diagnostics: {
+    includedPaymentCount: number;
+    includedReleaseEventCount: number;
+    excludedNonSponsoredCount: number;
+    excludedOutOfWindowCount: number;
+    skippedInvalidTimestampCount: number;
+    skippedInvalidAmountCount: number;
+    duplicateGrantSettlementCount: number;
+  };
 }
