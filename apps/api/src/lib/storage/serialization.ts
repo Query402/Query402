@@ -4,10 +4,17 @@ import type {
   LatencyBucket,
   PaymentAttempt,
   QueryMode,
+  SettlementDigest,
   UsageEvent
 } from "@query402/shared";
 import { DEFAULT_RECENT_LIMIT } from "./constants.js";
-import type { AnalyticsQueryOptions } from "./types.js";
+import type {
+  AnalyticsQueryOptions,
+  SettlementDigestAssetNetworkDelta,
+  SettlementDigestComparison,
+  SettlementDigestCounterDecrease
+} from "./types.js";
+import { MAX_SETTLEMENT_DIGEST_INPUT_BYTES } from "./types.js";
 
 type UsageExecution = NonNullable<UsageEvent["execution"]>;
 
@@ -309,4 +316,380 @@ export function rowToPaymentAttempt(row: Record<string, unknown>): PaymentAttemp
     sponsorPublicKey: row.sponsor_public_key ? String(row.sponsor_public_key) : undefined,
     errorCode: row.error_code ? (row.error_code as PaymentAttempt["errorCode"]) : undefined
   };
+}
+
+export class SettlementDigestInputError extends Error {
+  readonly code = "invalid_settlement_digest" as const;
+
+  constructor(message: string) {
+    super(message);
+    this.name = "SettlementDigestInputError";
+  }
+}
+
+const TIMESTAMP_PATTERN = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d{2})$/;
+
+function readObject(value: unknown, label: string): Record<string, unknown> {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new SettlementDigestInputError(`${label} must be a JSON object`);
+  }
+  return value as Record<string, unknown>;
+}
+
+function readNonNegativeInteger(
+  value: unknown,
+  field: string,
+  label: string
+): number {
+  if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0) {
+    throw new SettlementDigestInputError(`${label}.${field} must be a non-negative integer`);
+  }
+  return value;
+}
+
+function readNonNegativeNumber(value: unknown, field: string, label: string): number {
+  if (typeof value !== "number" || !Number.isFinite(value) || value < 0) {
+    throw new SettlementDigestInputError(`${label}.${field} must be a non-negative number`);
+  }
+  return value;
+}
+
+function readTimestamp(value: unknown, field: string, label: string): string {
+  if (typeof value !== "string" || !TIMESTAMP_PATTERN.test(value)) {
+    throw new SettlementDigestInputError(`${label}.${field} must be an ISO-8601 timestamp`);
+  }
+  const parsed = Date.parse(value);
+  if (!Number.isFinite(parsed)) {
+    throw new SettlementDigestInputError(`${label}.${field} is not a valid timestamp`);
+  }
+  return new Date(parsed).toISOString();
+}
+
+function measureInput(input: unknown): number {
+  if (typeof input === "string") {
+    return Buffer.byteLength(input, "utf8");
+  }
+  try {
+    return Buffer.byteLength(JSON.stringify(input), "utf8");
+  } catch {
+    throw new SettlementDigestInputError("Settlement digest input is not serializable");
+  }
+}
+
+export function parseSettlementDigestInput(
+  input: unknown,
+  label = "settlementDigest"
+): SettlementDigest {
+  if (measureInput(input) > MAX_SETTLEMENT_DIGEST_INPUT_BYTES) {
+    throw new SettlementDigestInputError(
+      `${label} exceeds the ${MAX_SETTLEMENT_DIGEST_INPUT_BYTES}-byte input limit`
+    );
+  }
+
+  let raw = input;
+  if (typeof raw === "string") {
+    try {
+      raw = JSON.parse(raw);
+    } catch {
+      throw new SettlementDigestInputError(`${label} is not valid JSON`);
+    }
+  }
+
+  const record = readObject(raw, label);
+  const totalPaidRuns = readNonNegativeInteger(record.totalPaidRuns, "totalPaidRuns", label);
+  const totalSettledAmountUsd = readNonNegativeNumber(
+    record.totalSettledAmountUsd,
+    "totalSettledAmountUsd",
+    label
+  );
+  const withPaymentEvidence = readNonNegativeInteger(
+    record.withPaymentEvidence,
+    "withPaymentEvidence",
+    label
+  );
+  const missingPaymentEvidence = readNonNegativeInteger(
+    record.missingPaymentEvidence,
+    "missingPaymentEvidence",
+    label
+  );
+
+  if (withPaymentEvidence + missingPaymentEvidence !== totalPaidRuns) {
+    throw new SettlementDigestInputError(
+      `${label}.withPaymentEvidence + ${label}.missingPaymentEvidence must equal ${label}.totalPaidRuns`
+    );
+  }
+
+  const groupsRecord = readObject(
+    record.settledAmountByAssetNetwork,
+    `${label}.settledAmountByAssetNetwork`
+  );
+  const groupEntries: Array<[string, number]> = [];
+  for (const [key, value] of Object.entries(groupsRecord)) {
+    if (!key.trim()) {
+      throw new SettlementDigestInputError(`${label}.settledAmountByAssetNetwork has an empty group key`);
+    }
+    groupEntries.push([
+      key,
+      readNonNegativeNumber(value, `settledAmountByAssetNetwork["${key}"]`, label)
+    ]);
+  }
+  groupEntries.sort(([left], [right]) => left.localeCompare(right));
+
+  const generatedAt = readTimestamp(record.generatedAt, "generatedAt", label);
+  const latestPaymentTimestamp =
+    record.latestPaymentTimestamp === null
+      ? null
+      : readTimestamp(record.latestPaymentTimestamp, "latestPaymentTimestamp", label);
+
+  return {
+    totalPaidRuns,
+    totalSettledAmountUsd,
+    settledAmountByAssetNetwork: Object.fromEntries(groupEntries),
+    withPaymentEvidence,
+    missingPaymentEvidence,
+    latestPaymentTimestamp,
+    generatedAt
+  };
+}
+
+function roundUsd(value: number): number {
+  return Number(value.toFixed(6));
+}
+
+function splitGroupKey(key: string): { asset: string | null; network: string } {
+  // Digest keys are `${asset}:${network}` when the asset is known and
+  // `${network}` otherwise. Networks themselves contain a colon.
+  const separator = key.indexOf(":");
+  if (separator <= 0 || key.indexOf(":", separator + 1) === -1) {
+    return { asset: null, network: key };
+  }
+  return { asset: key.slice(0, separator), network: key.slice(separator + 1) };
+}
+
+function formatSigned(value: number, digits = 0): string {
+  const rendered = digits > 0 ? value.toFixed(digits) : String(value);
+  return value > 0 ? `+${rendered}` : rendered;
+}
+
+function buildAssetNetworkDeltas(
+  baseline: Record<string, number>,
+  candidate: Record<string, number>
+): SettlementDigestAssetNetworkDelta[] {
+  const keys = Array.from(
+    new Set([...Object.keys(baseline), ...Object.keys(candidate)])
+  ).sort((left, right) => left.localeCompare(right));
+
+  return keys.map((key) => {
+    const baselineUsd = baseline[key] ?? 0;
+    const candidateUsd = candidate[key] ?? 0;
+    const { asset, network } = splitGroupKey(key);
+    return {
+      key,
+      asset,
+      network,
+      baselineUsd,
+      candidateUsd,
+      deltaUsd: roundUsd(candidateUsd - baselineUsd)
+    };
+  });
+}
+
+export function compareSettlementDigests(
+  baselineInput: SettlementDigest,
+  candidateInput: SettlementDigest
+): SettlementDigestComparison {
+  const baseline = parseSettlementDigestInput(baselineInput, "baseline");
+  const candidate = parseSettlementDigestInput(candidateInput, "candidate");
+
+  const baselineKeys = Object.keys(baseline.settledAmountByAssetNetwork);
+  const candidateKeys = Object.keys(candidate.settledAmountByAssetNetwork);
+  const baselineNetworks = new Set(baselineKeys.map((key) => splitGroupKey(key).network));
+  const candidateNetworks = new Set(candidateKeys.map((key) => splitGroupKey(key).network));
+
+  let incompatibilityReason: string | null = null;
+  if (baselineNetworks.size > 0 && candidateNetworks.size > 0) {
+    const shared = [...baselineNetworks].some((network) => candidateNetworks.has(network));
+    if (!shared) {
+      incompatibilityReason = `Captures target different networks (baseline: ${[
+        ...baselineNetworks
+      ]
+        .sort()
+        .join(", ")}; candidate: ${[...candidateNetworks].sort().join(", ")})`;
+    }
+  }
+
+  const baselineTime = Date.parse(baseline.generatedAt);
+  const candidateTime = Date.parse(candidate.generatedAt);
+  const timestampsReversed = candidateTime < baselineTime;
+
+  const assetNetworkDeltas = buildAssetNetworkDeltas(
+    baseline.settledAmountByAssetNetwork,
+    candidate.settledAmountByAssetNetwork
+  );
+  const newGroups = candidateKeys.filter((key) => !(key in baseline.settledAmountByAssetNetwork)).sort();
+  const missingGroups = baselineKeys.filter((key) => !(key in candidate.settledAmountByAssetNetwork)).sort();
+
+  const counterDecreases: SettlementDigestCounterDecrease[] = [];
+  const warnings: string[] = [];
+
+  if (timestampsReversed) {
+    warnings.push(
+      `Candidate capture (${candidate.generatedAt}) is older than the baseline (${baseline.generatedAt}); the comparison is reversed.`
+    );
+  }
+
+  const counters: Array<{
+    counter: SettlementDigestCounterDecrease["counter"];
+    baseline: number;
+    candidate: number;
+    digits: number;
+  }> = [
+    {
+      counter: "totalPaidRuns",
+      baseline: baseline.totalPaidRuns,
+      candidate: candidate.totalPaidRuns,
+      digits: 0
+    },
+    {
+      counter: "totalSettledAmountUsd",
+      baseline: baseline.totalSettledAmountUsd,
+      candidate: candidate.totalSettledAmountUsd,
+      digits: 6
+    },
+    {
+      counter: "withPaymentEvidence",
+      baseline: baseline.withPaymentEvidence,
+      candidate: candidate.withPaymentEvidence,
+      digits: 0
+    },
+    {
+      counter: "missingPaymentEvidence",
+      baseline: baseline.missingPaymentEvidence,
+      candidate: candidate.missingPaymentEvidence,
+      digits: 0
+    }
+  ];
+
+  for (const counter of counters) {
+    if (counter.candidate < counter.baseline) {
+      counterDecreases.push({
+        counter: counter.counter,
+        baseline: counter.baseline,
+        candidate: counter.candidate,
+        delta: roundUsd(counter.candidate - counter.baseline)
+      });
+      warnings.push(
+        `${counter.counter} decreased from ${counter.baseline.toFixed(counter.digits)} to ${counter.candidate.toFixed(counter.digits)}; this is reported as a counter decrease, not negative spending.`
+      );
+    }
+  }
+
+  for (const delta of assetNetworkDeltas) {
+    if (delta.deltaUsd < 0) {
+      warnings.push(
+        `Settled amount for ${delta.key} decreased from ${delta.baselineUsd.toFixed(6)} to ${delta.candidateUsd.toFixed(6)}; this is an observed decrease, not negative spending.`
+      );
+    }
+  }
+
+  if (incompatibilityReason) {
+    warnings.push(
+      "Incompatible captures: per-network deltas are reported for inspection only and should not be read as settlement activity."
+    );
+  }
+
+  return {
+    comparable: incompatibilityReason === null,
+    incompatibilityReason,
+    baselineGeneratedAt: baseline.generatedAt,
+    candidateGeneratedAt: candidate.generatedAt,
+    timestampsReversed,
+    baseline,
+    candidate,
+    totalPaidRunsDelta: candidate.totalPaidRuns - baseline.totalPaidRuns,
+    totalSettledAmountUsdDelta: roundUsd(
+      candidate.totalSettledAmountUsd - baseline.totalSettledAmountUsd
+    ),
+    evidenceCoverage: {
+      baselineWithEvidence: baseline.withPaymentEvidence,
+      baselineMissingEvidence: baseline.missingPaymentEvidence,
+      candidateWithEvidence: candidate.withPaymentEvidence,
+      candidateMissingEvidence: candidate.missingPaymentEvidence,
+      withEvidenceDelta: candidate.withPaymentEvidence - baseline.withPaymentEvidence,
+      missingEvidenceDelta: candidate.missingPaymentEvidence - baseline.missingPaymentEvidence
+    },
+    assetNetworkDeltas,
+    newGroups,
+    missingGroups,
+    counterDecreases,
+    warnings
+  };
+}
+
+export function formatSettlementDigestComparison(result: SettlementDigestComparison): string {
+  const lines: string[] = [
+    "Settlement digest comparison",
+    `Baseline generated: ${result.baselineGeneratedAt}`,
+    `Candidate generated: ${result.candidateGeneratedAt}`,
+    `Status: ${result.comparable ? "comparable" : "incompatible"}`,
+    `Timestamps reversed: ${result.timestampsReversed ? "yes" : "no"}`
+  ];
+
+  if (result.incompatibilityReason) {
+    lines.push(`Incompatibility: ${result.incompatibilityReason}`);
+  }
+
+  lines.push("", "Counters:");
+  lines.push(
+    `  totalPaidRuns: ${result.baseline.totalPaidRuns} -> ${result.candidate.totalPaidRuns} (delta ${formatSigned(result.totalPaidRunsDelta)})`
+  );
+  lines.push(
+    `  totalSettledAmountUsd: ${result.baseline.totalSettledAmountUsd.toFixed(6)} -> ${result.candidate.totalSettledAmountUsd.toFixed(6)} (delta ${formatSigned(result.totalSettledAmountUsdDelta, 6)})`
+  );
+
+  lines.push("", "Evidence coverage:");
+  lines.push(
+    `  withPaymentEvidence: ${result.evidenceCoverage.baselineWithEvidence} -> ${result.evidenceCoverage.candidateWithEvidence} (delta ${formatSigned(result.evidenceCoverage.withEvidenceDelta)})`
+  );
+  lines.push(
+    `  missingPaymentEvidence: ${result.evidenceCoverage.baselineMissingEvidence} -> ${result.evidenceCoverage.candidateMissingEvidence} (delta ${formatSigned(result.evidenceCoverage.missingEvidenceDelta)})`
+  );
+
+  lines.push("", "Asset/network deltas:");
+  if (result.assetNetworkDeltas.length === 0) {
+    lines.push("  none");
+  } else {
+    for (const delta of result.assetNetworkDeltas) {
+      lines.push(
+        `  ${delta.key}: ${delta.baselineUsd.toFixed(6)} -> ${delta.candidateUsd.toFixed(6)} (delta ${formatSigned(delta.deltaUsd, 6)})`
+      );
+    }
+  }
+
+  lines.push("", `New groups: ${result.newGroups.length === 0 ? "none" : result.newGroups.join(", ")}`);
+  lines.push(
+    `Missing groups: ${result.missingGroups.length === 0 ? "none" : result.missingGroups.join(", ")}`
+  );
+
+  lines.push("", "Counter decreases:");
+  if (result.counterDecreases.length === 0) {
+    lines.push("  none");
+  } else {
+    for (const decrease of result.counterDecreases) {
+      lines.push(
+        `  ${decrease.counter}: ${decrease.baseline} -> ${decrease.candidate} (delta ${formatSigned(decrease.delta)})`
+      );
+    }
+  }
+
+  lines.push("", "Warnings:");
+  if (result.warnings.length === 0) {
+    lines.push("  none");
+  } else {
+    for (const warning of result.warnings) {
+      lines.push(`  - ${warning}`);
+    }
+  }
+
+  return lines.join("\n");
 }

@@ -1,0 +1,12 @@
+{
+  "totalPaidRuns": 3,
+  "totalSettledAmountUsd": 0.03,
+  "settledAmountByAssetNetwork": {
+    "USDC:stellar:testnet": 0.02,
+    "XLM:stellar:testnet": 0.01
+  },
+  "withPaymentEvidence": 2,
+  "missingPaymentEvidence": 1,
+  "latestPaymentTimestamp": "2026-06-30T12:00:00.000Z",
+  "generatedAt": "2026-06-30T12:30:00.000Z"
+}

@@ -18,8 +18,6 @@ import {
   protectedRouteBasePrices,
   unitsToUsdString,
   usdStringToUnits,
-  PriceMismatchError,
-  UnsafePriceError,
   ZeroPriceError
 } from "./pricing.js";
 import { config, requirePayToAddress } from "./config.js";
@@ -44,28 +42,6 @@ import {
 
 type RouteMode = "search" | "news" | "scrape";
 
-export interface X402ChallengeInput {
-  providerId: string;
-  catalogPriceMicroUsd: number;
-}
-
-/**
- * Build the integer challenge amount only when the supplied catalog price is
- * safe and matches the provider's current catalog entry.
- */
-export function buildX402Challenge(input: X402ChallengeInput): {
-  providerId: string;
-  amountMicroUsd: number;
-} {
-  assertSafePriceUnits(input.catalogPriceMicroUsd);
-  const expectedMicroUsd = getProviderPriceUnits(input.providerId);
-  assertPriceMatch(input.catalogPriceMicroUsd, expectedMicroUsd);
-
-  return {
-    providerId: input.providerId,
-    amountMicroUsd: input.catalogPriceMicroUsd
-  };
-}
 type EvidenceRequest = Request & {
   paymentEvidencePersisted?: boolean;
 };
@@ -150,6 +126,26 @@ export function resolveRoutePriceUnits(context: HTTPRequestContext, mode: RouteM
   }
 
   return getProviderPriceUnits(providerId);
+}
+
+export interface X402ChallengeInput {
+  providerId: string;
+  catalogPriceMicroUsd: number;
+}
+
+export function buildX402Challenge(input: X402ChallengeInput): { amountMicroUsd: number } {
+  const provider = getProviderById(input.providerId);
+  if (!provider) {
+    throw new Error(`Unknown provider "${input.providerId}"`);
+  }
+
+  const challengeUnits = assertSafePriceUnits(input.catalogPriceMicroUsd);
+  if (challengeUnits === 0) {
+    throw new ZeroPriceError(input.providerId);
+  }
+
+  assertPriceMatch(challengeUnits, getProviderPriceUnits(input.providerId));
+  return { amountMicroUsd: challengeUnits };
 }
 
 export function buildRouteChallengePrice(context: HTTPRequestContext, mode: RouteMode): string {
