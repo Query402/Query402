@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import type {
   LatencyBand,
   PaymentModeBand,
@@ -23,8 +24,13 @@ export class ProviderCatalogConflictError extends Error {
 
 export class PriceMismatchError extends Error {
   readonly code = "price_mismatch" as const;
-  constructor(readonly challengeUnits: number, readonly catalogUnits: number) {
-    super(`x402 challenge amount (${challengeUnits}) does not match catalog price (${catalogUnits})`);
+  constructor(
+    readonly challengeUnits: number,
+    readonly catalogUnits: number
+  ) {
+    super(
+      `x402 challenge amount (${challengeUnits}) does not match catalog price (${catalogUnits})`
+    );
     this.name = "PriceMismatchError";
   }
 }
@@ -427,4 +433,61 @@ export function getSortedProviders(): ProviderDefinition[] {
 
       return a.id.localeCompare(b.id);
     });
+}
+
+export interface CatalogRevisionInput {
+  providerCount: number;
+  providers: readonly ProviderDefinition[];
+  capabilities: readonly ProviderCapability[];
+}
+
+/**
+ * Canonical JSON for revision hashing: object keys are sorted, undefined
+ * properties are omitted, and array order is preserved so callers control it.
+ */
+export function canonicalizeCatalogValue(value: unknown): string {
+  if (value === null) {
+    return "null";
+  }
+
+  if (typeof value === "number") {
+    return Number.isFinite(value) ? String(value) : "null";
+  }
+
+  if (typeof value === "string" || typeof value === "boolean") {
+    return JSON.stringify(value);
+  }
+
+  if (Array.isArray(value)) {
+    return `[${value.map((item) => canonicalizeCatalogValue(item)).join(",")}]`;
+  }
+
+  if (typeof value === "object") {
+    const record = value as Record<string, unknown>;
+    const entries = Object.keys(record)
+      .filter((key) => record[key] !== undefined)
+      .sort()
+      .map((key) => `${JSON.stringify(key)}:${canonicalizeCatalogValue(record[key])}`);
+    return `{${entries.join(",")}}`;
+  }
+
+  return "null";
+}
+
+/**
+ * Deterministic catalog revision derived only from the public provider and
+ * capability representation. Timestamps and array insertion order are excluded
+ * so an unchanged catalog keeps the same revision across requests.
+ */
+export function buildCatalogRevision(input: CatalogRevisionInput): string {
+  const providersById = [...input.providers].sort((a, b) => a.id.localeCompare(b.id));
+  const capabilitiesById = [...input.capabilities].sort((a, b) => a.id.localeCompare(b.id));
+
+  const canonical = canonicalizeCatalogValue({
+    providerCount: input.providerCount,
+    providers: providersById,
+    capabilities: capabilitiesById
+  });
+
+  return createHash("sha256").update(canonical).digest("hex");
 }

@@ -1,0 +1,64 @@
+{
+  "providers": [
+    {
+      "id": "search.live",
+      "name": "Live Web Search",
+      "category": "search",
+      "priceUsd": 0.05,
+      "description": "Live real-time search with actual web data.",
+      "latencyEstimateMs": 1500,
+      "qualityScore": 99,
+      "sourceType": "live",
+      "provenance": "live",
+      "enabled": true
+    },
+    {
+      "id": "search.basic",
+      "name": "Basic Search",
+      "category": "search",
+      "priceUsd": 0.01,
+      "description": "Fast, broad web signal retrieval for general prompts.",
+      "latencyEstimateMs": 700,
+      "qualityScore": 75,
+      "sourceType": "deterministic-fallback",
+      "provenance": "mock",
+      "enabled": true
+    },
+    {
+      "id": "search.pro",
+      "name": "Pro Search",
+      "category": "search",
+      "priceUsd": 0.02,
+      "description": "Higher quality ranking with richer snippets.",
+      "latencyEstimateMs": 1100,
+      "qualityScore": 90,
+      "sourceType": "deterministic-fallback",
+      "provenance": "mock",
+      "enabled": true
+    },
+    {
+      "id": "news.fast",
+      "name": "Fast News",
+      "category": "news",
+      "priceUsd": 0.015,
+      "description": "Latest headlines with low latency.",
+      "latencyEstimateMs": 800,
+      "qualityScore": 72,
+      "sourceType": "deterministic-fallback",
+      "provenance": "mock",
+      "enabled": true
+    },
+    {
+      "id": "scrape.page",
+      "name": "Page Scrape",
+      "category": "scrape",
+      "priceUsd": 0.02,
+      "description": "Raw page extraction with quick metadata.",
+      "latencyEstimateMs": 1000,
+      "qualityScore": 70,
+      "sourceType": "deterministic-fallback",
+      "provenance": "mock",
+      "enabled": true
+    }
+  ]
+}

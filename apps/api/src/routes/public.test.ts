@@ -519,6 +519,83 @@ describe("public routes", () => {
         count: 2
       });
     });
+
+    it("continues usage history by timestamp and id when rows are inserted or deleted", async () => {
+      const app = await createPublicApp();
+      const { persistPaymentAndUsage } = await import("../lib/persistence.js");
+      const { getAnalyticsDb } = await import("../lib/storage/sqlite/store.js");
+      const { buildTestPaymentAttempt, buildTestUsageEvent } =
+        await import("../test/storage-test-helpers.js");
+      const createdAt = "2026-06-21T10:00:00.000Z";
+
+      for (const id of [
+        "use_cursor_a",
+        "use_cursor_b",
+        "use_cursor_c",
+        "use_cursor_d",
+        "use_cursor_e"
+      ]) {
+        await persistPaymentAndUsage({
+          payment: buildTestPaymentAttempt({ id: `pay_${id}` }),
+          usage: buildTestUsageEvent({ id, createdAt })
+        });
+      }
+
+      const firstPage = await request(app).get("/api/usage?limit=2");
+      expect(firstPage.status).toBe(200);
+      expect(firstPage.body.usage.map((event: { id: string }) => event.id)).toEqual([
+        "use_cursor_e",
+        "use_cursor_d"
+      ]);
+      expect(firstPage.body.pagination.nextCursor).toEqual(expect.any(String));
+
+      await persistPaymentAndUsage({
+        payment: buildTestPaymentAttempt({ id: "pay_use_cursor_z" }),
+        usage: buildTestUsageEvent({ id: "use_cursor_z", createdAt: "2026-06-21T11:00:00.000Z" })
+      });
+      getAnalyticsDb(analyticsDbPath)
+        .prepare("DELETE FROM usage_events WHERE id = ?")
+        .run("use_cursor_b");
+
+      const nextPage = await request(app).get(
+        `/api/usage?limit=2&cursor=${encodeURIComponent(firstPage.body.pagination.nextCursor)}`
+      );
+      expect(nextPage.status).toBe(200);
+      expect(nextPage.body.usage.map((event: { id: string }) => event.id)).toEqual([
+        "use_cursor_c",
+        "use_cursor_a"
+      ]);
+      expect(nextPage.body.pagination.nextCursor).toBeNull();
+    });
+
+    it("rejects malformed cursors and cursor-offset combinations", async () => {
+      const app = await createPublicApp();
+
+      const malformed = await request(app).get("/api/usage?cursor=not-a-cursor");
+      const incompatible = await request(app).get(
+        `/api/usage?cursor=${Buffer.from(JSON.stringify({ createdAt: "2026-06-21T10:00:00.000Z", id: "use_1" })).toString("base64url")}&offset=0`
+      );
+
+      expect(malformed.status).toBe(400);
+      expect(malformed.body.error.fieldErrors.cursor).toBeDefined();
+      expect(incompatible.status).toBe(400);
+      expect(incompatible.body.error.fieldErrors.cursor).toBeDefined();
+    });
+  });
+
+  it("returns a bounded, privacy-safe provider circuit breaker snapshot", async () => {
+    const app = await createPublicApp();
+    const response = await request(app).get("/api/providers/circuit-breakers");
+
+    expect(response.status).toBe(200);
+    expect(response.headers["cache-control"]).toBe("no-store");
+    expect(response.body.observedAt).toEqual(expect.any(String));
+    expect(response.body.providers.length).toBeGreaterThan(0);
+    for (const provider of response.body.providers) {
+      expect(Object.keys(provider).sort()).toEqual(["providerId", "state"]);
+      expect(["closed", "open", "half-open", "unknown"]).toContain(provider.state);
+    }
+    expect(JSON.stringify(response.body)).not.toMatch(/url|credential|query|error/i);
   });
 
   describe("analytics CSV export (#333)", () => {

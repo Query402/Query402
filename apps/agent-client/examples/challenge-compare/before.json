@@ -1,0 +1,19 @@
+{
+  "x402Version": 2,
+  "resource": {
+    "url": "http://localhost:3001/x402/search?provider=search.basic&q=soroban",
+    "description": "Paid search endpoint on Query402",
+    "mimeType": "application/json"
+  },
+  "accepts": [
+    {
+      "scheme": "exact",
+      "network": "stellar:testnet",
+      "asset": "CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA",
+      "amount": "10000",
+      "payTo": "GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAWHF",
+      "maxTimeoutSeconds": 60,
+      "extra": {}
+    }
+  ]
+}

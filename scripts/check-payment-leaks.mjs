@@ -89,9 +89,18 @@ export function findLeaks(content, includedLines) {
       leaks.push({ lineNum, pattern: "Raw XDR Envelope Blob", match: match[1] });
     }
 
-    // 7. Raw Transaction Hash
+    // 7. Raw Transaction Hash. Catalog revisions are SHA-256 values, not
+    // payment hashes, so allow the exact value of a revision/ETag field.
+    const catalogOffsets = new Set(
+      [
+        ...line.matchAll(/"(?:revision|etag)"\s*:\s*"[^0-9a-fA-F]*([0-9a-fA-F]{64})[^0-9a-fA-F]*"/g)
+      ].map((field) => field.index + field[0].indexOf(field[1]))
+    );
     const txHashRegex = /\b([0-9a-fA-F]{64})\b/g;
     while ((match = txHashRegex.exec(line)) !== null) {
+      if (catalogOffsets.has(match.index)) {
+        continue;
+      }
       leaks.push({ lineNum, pattern: "Stellar Transaction Hash", match: match[1] });
     }
   }
@@ -281,10 +290,16 @@ async function runSelfTest() {
     "sponsorship-facilitator-api-key: XXXXXXXX",
     "x-payment: redacted",
     "x402-payment: [REDACTED]",
+    '    "revision": "f5454fcdae18209d64641e962dbc855ecd0ec6c70c26889e176533dce74f010b",',
+    '    "etag": "\\"f5454fcdae18209d64641e962dbc855ecd0ec6c70c26889e176533dce74f010b\\"",',
     "We have some normal text here with no leaks."
   ];
 
   const failingCases = [
+    {
+      text: `{"revision":"${"a".repeat(64)}","tx":"${"a".repeat(64)}"}`,
+      pattern: "Stellar Transaction Hash"
+    },
     {
       text: "Here is a Stellar secret key: SBU4V2PLOHV6J3Z3W2N3M3K3L3J3H3G3F3E3D3C3B3A3938373635343",
       pattern: "Stellar Secret Key"
@@ -332,7 +347,9 @@ async function runSelfTest() {
   for (const fail of failingCases) {
     const leaks = findLeaks(fail.text);
     if (leaks.length === 0) {
-      console.error(`Self-test failed: Expected leak for pattern "${fail.pattern}", but none found.`);
+      console.error(
+        `Self-test failed: Expected leak for pattern "${fail.pattern}", but none found.`
+      );
       process.exit(1);
     }
     const matchedLeak = leaks.find((l) => l.pattern === fail.pattern);

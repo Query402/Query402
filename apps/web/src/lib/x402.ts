@@ -15,9 +15,22 @@ function createMachineSigner(
   wallet: import("./wallet/index.js").WalletSessionMachine
 ): ClientStellarSigner {
   const networkPassphrase = wallet.getTargetNetworkPassphrase();
+  const payerAddress = wallet.getState().address;
+  if (!payerAddress || wallet.getState().status !== "connected") {
+    throw new Error("Wallet is not connected");
+  }
+
+  const assertPayerUnchanged = () => {
+    const currentState = wallet.getState();
+    if (currentState.status !== "connected" || currentState.address !== payerAddress) {
+      throw new Error("Wallet account changed during checkout");
+    }
+  };
+
   return {
-    address: wallet.getState().address!,
+    address: payerAddress,
     signAuthEntry: async (authEntryXdr, opts) => {
+      assertPayerUnchanged();
       const res = await wallet.signAuthEntry(authEntryXdr, {
         ...opts,
         networkPassphrase: opts?.networkPassphrase ?? networkPassphrase
@@ -25,6 +38,7 @@ function createMachineSigner(
       return res;
     },
     signTransaction: async (transactionXdr, opts) => {
+      assertPayerUnchanged();
       const res = await wallet.signTransaction(transactionXdr, {
         ...opts,
         networkPassphrase: opts?.networkPassphrase ?? networkPassphrase
@@ -73,8 +87,9 @@ export async function runWalletPaidQuery(input: {
   }
 
   const endpoint = `${input.apiBaseUrl}/x402/${input.mode}?${params.toString()}`;
-  const walletAddress = input.wallet.getState().address;
-  if (!walletAddress) {
+  const walletState = input.wallet.getState();
+  const walletAddress = walletState.address;
+  if (walletState.status !== "connected" || !walletAddress) {
     throw new Error("Wallet is not connected");
   }
 

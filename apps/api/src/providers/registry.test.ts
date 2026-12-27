@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeAll } from "vitest";
+import { describe, it, expect, beforeAll, vi } from "vitest";
 import { DefaultProviderRegistry } from "./registry.js";
 import { ProviderAdapter } from "./core.js";
 
@@ -189,6 +189,39 @@ describe("ProviderRegistry", () => {
     res = await registry.execute("search", "test.search.live", "test-query");
     expect(res.source).toBe("deterministic-fallback");
     expect(adapter.callCount).toBe(3);
+  });
+
+  it("snapshots closed, open, half-open, and unknown states without probing", async () => {
+    vi.useFakeTimers();
+    try {
+      const registry = new DefaultProviderRegistry({
+        maxFailures: 1,
+        cooldownMs: 100,
+        timeoutMs: 5000
+      });
+      const adapter = new MockAdapter("test.search.live");
+      adapter.executeSuccess = false;
+      registry.register(adapter);
+
+      const initial = registry.getCircuitBreakerSnapshot(["test.search.live", "missing"]);
+      expect(initial.providers).toEqual([
+        { providerId: "test.search.live", state: "closed" },
+        { providerId: "missing", state: "unknown" }
+      ]);
+
+      await registry.execute("search", "test.search.live", "test-query");
+      const open = registry.getCircuitBreakerSnapshot(["test.search.live"]);
+      expect(open.providers[0]?.state).toBe("open");
+
+      vi.advanceTimersByTime(101);
+      const halfOpen = registry.getCircuitBreakerSnapshot(["test.search.live"]);
+      const repeated = registry.getCircuitBreakerSnapshot(["test.search.live"]);
+      expect(halfOpen.providers[0]?.state).toBe("half-open");
+      expect(repeated.providers[0]?.state).toBe("half-open");
+      expect(adapter.callCount).toBe(1);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("rejects a one-unit difference and does not run the provider", async () => {

@@ -13,6 +13,7 @@ interface CliOptions {
   dryRun: boolean;
   archiveSource: boolean;
   force: boolean;
+  json: boolean;
 }
 
 function defaultTargetPath(): string {
@@ -28,9 +29,11 @@ One-time migration from legacy db.json to SQLite analytics storage.
 Options:
   --source <path>   Legacy db.json path (auto-discovered if omitted)
   --target <path>   Target SQLite path (default: ANALYTICS_DB_PATH or data/analytics.db)
-  --dry-run         Validate and report counts without writing
+  --dry-run         Preview import, duplicate and invalid counts without writing
+                    (checks an existing target read-only; never creates the target)
   --archive         Rename source file after successful migration
   --force           Allow merging into a non-empty target database
+  --json            Print machine-readable JSON instead of text
   --help            Show this help message
 `);
 }
@@ -40,7 +43,8 @@ function parseArgs(argv: string[]): CliOptions {
     targetPath: defaultTargetPath(),
     dryRun: false,
     archiveSource: false,
-    force: false
+    force: false,
+    json: false
   };
 
   for (let index = 0; index < argv.length; index += 1) {
@@ -60,6 +64,9 @@ function parseArgs(argv: string[]): CliOptions {
         break;
       case "--force":
         options.force = true;
+        break;
+      case "--json":
+        options.json = true;
         break;
       case "--source":
         options.sourcePath = path.resolve(argv[index + 1] ?? "");
@@ -115,7 +122,11 @@ async function main(): Promise<void> {
     archiveSource: options.archiveSource && !options.dryRun
   });
 
-  console.log(formatMigrationResult(result));
+  if (options.json) {
+    console.log(JSON.stringify(result, null, 2));
+  } else {
+    console.log(formatMigrationResult(result));
+  }
 }
 
 main().catch((error: unknown) => {

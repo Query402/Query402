@@ -2,7 +2,13 @@ import {
   runProviderAfterConfirmation,
   type FacilitatorPaymentResult
 } from "../lib/facilitator-check.js";
-import { getProviderById, providers, validateProviderCatalog } from "../lib/pricing.js";
+import {
+  buildCapabilityMatrix,
+  buildCatalogRevision,
+  getProviderById,
+  providers,
+  validateProviderCatalog
+} from "../lib/pricing.js";
 import { registry } from "../providers/index.js";
 import { nanoid } from "nanoid";
 import { QueryResult } from "@query402/shared";
@@ -149,12 +155,20 @@ export function getCatalog() {
     news: providers.filter((provider) => provider.category === "news"),
     scrape: providers.filter((provider) => provider.category === "scrape")
   };
+  const capabilities = buildCapabilityMatrix();
+  const revision = buildCatalogRevision({
+    providerCount: providers.length,
+    providers,
+    capabilities
+  });
 
   return {
+    revision,
     updatedAt: new Date().toISOString(),
     providerCount: providers.length,
     providers,
-    byCategory
+    byCategory,
+    capabilities
   };
 }
 

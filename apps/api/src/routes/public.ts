@@ -15,8 +15,20 @@ import { isStorageAvailable } from "../lib/storage/index.js";
 import { checkFacilitatorSupported } from "../lib/facilitator-check.js";
 import { isSchemaCurrent } from "../lib/storage/sqlite/store.js";
 import { buildUsageEventsCsv } from "../lib/analytics-csv.js";
+import { registry } from "../providers/index.js";
+import type { UsageEventCursor } from "../lib/storage/types.js";
 
 export const publicRouter = Router();
+
+// Conditional GET is a catalog-only feature. Dropping the validator on other
+// public routes prevents Express's automatic ETag handling from turning an
+// unrelated request (for example If-None-Match: *) into a 304.
+publicRouter.use((req, _res, next) => {
+  if (req.path !== "/api/catalog") {
+    delete req.headers["if-none-match"];
+  }
+  next();
+});
 
 function checkOverLimit(val: unknown): boolean {
   if (val === undefined || val === null || val === "") return false;
@@ -30,10 +42,66 @@ const overLimitErrorPayload = {
   max: MAX_EXPORT_SIZE
 };
 
-const usageQuerySchema = z.object({
-  limit: z.coerce.number().int().min(1).max(MAX_USAGE_EVENTS).optional(),
-  offset: z.coerce.number().int().min(0).optional()
-});
+const usageQuerySchema = z
+  .object({
+    limit: z.coerce.number().int().min(1).max(MAX_USAGE_EVENTS).optional(),
+    offset: z.coerce.number().int().min(0).optional(),
+    cursor: z.string().optional()
+  })
+  .superRefine((query, context) => {
+    if (query.cursor !== undefined && query.offset !== undefined) {
+      context.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["cursor"],
+        message: "cursor cannot be combined with offset"
+      });
+    }
+    if (query.cursor !== undefined && !decodeUsageCursor(query.cursor)) {
+      context.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["cursor"],
+        message: "cursor is malformed"
+      });
+    }
+  });
+
+function decodeUsageCursor(value: string): UsageEventCursor | null {
+  if (!value || value.length > 1024 || !/^[A-Za-z0-9_-]+$/.test(value)) {
+    return null;
+  }
+
+  try {
+    const decoded = Buffer.from(value, "base64url").toString("utf8");
+    if (Buffer.from(decoded).toString("base64url") !== value) {
+      return null;
+    }
+
+    const parsed: unknown = JSON.parse(decoded);
+    if (
+      typeof parsed !== "object" ||
+      parsed === null ||
+      Array.isArray(parsed) ||
+      !("createdAt" in parsed) ||
+      !("id" in parsed) ||
+      typeof parsed.createdAt !== "string" ||
+      typeof parsed.id !== "string" ||
+      parsed.id.length === 0 ||
+      parsed.id.length > 256 ||
+      !Number.isFinite(Date.parse(parsed.createdAt)) ||
+      new Date(parsed.createdAt).toISOString() !== parsed.createdAt
+    ) {
+      return null;
+    }
+
+    return { createdAt: parsed.createdAt, id: parsed.id };
+  } catch {
+    return null;
+  }
+}
+
+function encodeUsageCursor(cursor: UsageEventCursor): string {
+  return Buffer.from(JSON.stringify(cursor)).toString("base64url");
+}
 
 const analyticsQuerySchema = z.object({
   recentUsageLimit: z.coerce.number().int().min(1).max(MAX_USAGE_EVENTS).optional(),
@@ -43,6 +111,38 @@ const analyticsQuerySchema = z.object({
 const analyticsCsvExportQuerySchema = z.object({
   limit: z.coerce.number().int().min(1).max(MAX_EXPORT_SIZE).optional()
 });
+
+function stripWeakEtag(value: string): string {
+  return value
+    .trim()
+    .replace(/^W\//, "")
+    .replace(/^"(.*)"$/, "$1");
+}
+
+/**
+ * Evaluate If-None-Match for the catalog only. Weak and strong tags compare
+ * by revision value because the revision is a content hash.
+ */
+export function ifNoneMatchMatches(
+  header: string | string[] | undefined,
+  revision: string
+): boolean {
+  if (!header) {
+    return false;
+  }
+
+  const values = Array.isArray(header) ? header : [header];
+  for (const value of values) {
+    for (const candidate of value.split(",")) {
+      const trimmed = candidate.trim();
+      if (trimmed === "*" || stripWeakEtag(trimmed) === revision) {
+        return true;
+      }
+    }
+  }
+
+  return false;
+}
 
 publicRouter.get("/health", (_req, res) => {
   res.json({
@@ -97,9 +197,26 @@ publicRouter.get("/api/providers", (_req, res) => {
   res.json({ providers: getSortedProviders() });
 });
 
-publicRouter.get("/api/catalog", (_req, res) => {
+publicRouter.get("/api/providers/circuit-breakers", (_req, res) => {
   res.set("Cache-Control", "no-store");
-  res.json(getCatalog());
+  const providerIds = getSortedProviders()
+    .filter((provider) => provider.enabled)
+    .map((provider) => provider.id);
+  res.json(registry.getCircuitBreakerSnapshot(providerIds));
+});
+
+publicRouter.get("/api/catalog", (req, res) => {
+  const catalog = getCatalog();
+  const etag = `"${catalog.revision}"`;
+
+  res.set("Cache-Control", "no-store");
+  res.set("ETag", etag);
+
+  if (ifNoneMatchMatches(req.headers["if-none-match"], catalog.revision)) {
+    return res.status(304).end();
+  }
+
+  res.json(catalog);
 });
 
 publicRouter.get("/api/matrix", (_req, res) => {
@@ -121,17 +238,30 @@ publicRouter.get("/api/usage", async (req, res, next) => {
       return res.status(400).json({ error: parsed.error.flatten() });
     }
 
+    const requestedLimit = parsed.data.limit ?? MAX_USAGE_EVENTS;
     const usage = await getUsageEvents({
-      limit: parsed.data.limit,
-      offset: parsed.data.offset
+      limit: requestedLimit + 1,
+      offset: parsed.data.offset,
+      cursor: parsed.data.cursor ? decodeUsageCursor(parsed.data.cursor)! : undefined
     });
+    const hasMore = usage.length > requestedLimit;
+    const page = hasMore ? usage.slice(0, requestedLimit) : usage;
+    const lastEvent = page.at(-1);
 
     res.json({
-      usage,
+      usage: page,
       pagination: {
-        limit: parsed.data.limit ?? usage.length,
+        limit: parsed.data.limit ?? (parsed.data.cursor ? requestedLimit : page.length),
         offset: parsed.data.offset ?? 0,
-        count: usage.length
+        count: page.length,
+        ...(parsed.data.offset === undefined
+          ? {
+              nextCursor:
+                hasMore && lastEvent
+                  ? encodeUsageCursor({ createdAt: lastEvent.createdAt, id: lastEvent.id })
+                  : null
+            }
+          : {})
       }
     });
   } catch (error) {

@@ -1,17 +1,25 @@
 import type {
   AnalyticsSummary,
+  DailySettledSpendByNetwork,
   PaymentAttempt,
   SettlementDigest,
   UsageEvent
 } from "@query402/shared";
+import { buildDailySettledSpendByNetwork } from "../analytics-daily-spend.js";
 import { MAX_PAYMENT_ATTEMPTS, MAX_USAGE_EVENTS } from "./constants.js";
+import { buildReconciliationReport } from "./reconcile.js";
 import { buildAnalyticsSummary } from "./serialization.js";
 import type {
   AnalyticsQueryOptions,
+  DailySettledSpendQueryOptions,
   IdempotencyAcquireResult,
   PaginationOptions,
+  PaymentAttemptRange,
   PaymentUsagePair,
-  StorageRepository
+  ReconciliationOptions,
+  ReconciliationReport,
+  StorageRepository,
+  UsagePaginationOptions
 } from "./types.js";
 
 const PENDING_STATUS_CODE = 0;
@@ -107,10 +115,27 @@ export class InMemoryStorageRepository implements StorageRepository {
     });
   }
 
-  async getUsageEvents(options?: PaginationOptions): Promise<UsageEvent[]> {
-    const offset = options?.offset ?? 0;
+  async getUsageEvents(options?: UsagePaginationOptions): Promise<UsageEvent[]> {
+    const records = [...this.usage].sort((a, b) => {
+      if (a.createdAt !== b.createdAt) {
+        return a.createdAt > b.createdAt ? -1 : 1;
+      }
+      if (a.id === b.id) {
+        return 0;
+      }
+      return a.id > b.id ? -1 : 1;
+    });
+    const cursor = options?.cursor;
+    const filteredRecords = cursor
+      ? records.filter(
+          (event) =>
+            event.createdAt < cursor.createdAt ||
+            (event.createdAt === cursor.createdAt && event.id < cursor.id)
+        )
+      : records;
+    const offset = cursor ? 0 : (options?.offset ?? 0);
     const limit = options?.limit ?? this.usage.length;
-    return this.usage.slice(offset, offset + limit);
+    return filteredRecords.slice(offset, offset + limit);
   }
 
   async getPaymentAttempts(options?: PaginationOptions): Promise<PaymentAttempt[]> {
@@ -119,12 +144,37 @@ export class InMemoryStorageRepository implements StorageRepository {
     return this.payments.slice(offset, offset + limit);
   }
 
+  async getPaymentAttemptsInRange(range: PaymentAttemptRange): Promise<PaymentAttempt[]> {
+    return this.payments
+      .filter((payment) => payment.createdAt >= range.since && payment.createdAt <= range.until)
+      .sort(
+        (a, b) =>
+          (a.createdAt === b.createdAt ? 0 : a.createdAt < b.createdAt ? 1 : -1) ||
+          (a.id < b.id ? 1 : a.id > b.id ? -1 : 0)
+      )
+      .slice(0, range.limit);
+  }
+
   async getAnalyticsSummary(options?: AnalyticsQueryOptions): Promise<AnalyticsSummary> {
     return buildAnalyticsSummary(this.usage, this.payments, options);
   }
 
+  async getDailySettledSpend(
+    options?: DailySettledSpendQueryOptions
+  ): Promise<DailySettledSpendByNetwork> {
+    return buildDailySettledSpendByNetwork(this.payments, options);
+  }
+
   async getSettlementDigest(): Promise<SettlementDigest> {
     return buildSettlementDigest(this.payments);
+  }
+
+  async getReconciliationReport(options?: ReconciliationOptions): Promise<ReconciliationReport> {
+    return buildReconciliationReport({
+      usageEvents: this.usage,
+      paymentAttempts: this.payments,
+      options
+    });
   }
 
   private purgeExpiredIdempotency(key: string): void {

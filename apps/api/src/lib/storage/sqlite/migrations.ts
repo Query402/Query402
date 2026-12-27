@@ -94,5 +94,12 @@ ALTER TABLE payment_attempts ADD COLUMN error_code TEXT;
 ALTER TABLE usage_events ADD COLUMN price_outlier INTEGER;
 ALTER TABLE usage_events ADD COLUMN price_outlier_reason TEXT;
 `
+  },
+  {
+    version: 5,
+    sql: `
+ALTER TABLE usage_events ADD COLUMN payment_id TEXT;
+CREATE INDEX IF NOT EXISTS idx_usage_events_payment_id ON usage_events (payment_id);
+`
   }
 ];

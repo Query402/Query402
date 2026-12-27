@@ -1,4 +1,9 @@
-import { ProviderAdapter, ProviderRegistry, AdapterExecutionResult, PaidQueryContext } from "./core.js";
+import {
+  ProviderAdapter,
+  ProviderRegistry,
+  AdapterExecutionResult,
+  PaidQueryContext
+} from "./core.js";
 import {
   assertPriceMatch,
   buildChallengeAmountUnits,
@@ -13,10 +18,12 @@ import type {
   ProviderExecutionMetadata
 } from "@query402/shared";
 
-interface CircuitBreakerConfig {
+export interface CircuitBreakerConfig {
   maxFailures: number;
   cooldownMs: number;
   timeoutMs: number;
+  /** Injectable clock for deterministic cooldown and duration checks. */
+  now?: () => number;
 }
 
 const DEFAULT_CONFIG: CircuitBreakerConfig = {
@@ -25,15 +32,26 @@ const DEFAULT_CONFIG: CircuitBreakerConfig = {
   timeoutMs: 5000
 };
 
+export interface ProviderCircuitBreakerSnapshot {
+  observedAt: string;
+  providers: Array<{
+    providerId: string;
+    state: CircuitBreakerState | "unknown";
+  }>;
+}
+
 class CircuitBreaker {
   private failures = 0;
   private lastFailureTime = 0;
 
   constructor(private config: CircuitBreakerConfig = DEFAULT_CONFIG) {}
 
-  getState(): CircuitBreakerState {
+  private now(): number {
+    return this.config.now?.() ?? Date.now();
+  }
+
+  getState(now = this.now()): CircuitBreakerState {
     if (this.failures >= this.config.maxFailures) {
-      const now = Date.now();
       return now - this.lastFailureTime > this.config.cooldownMs ? "half-open" : "open";
     }
     return "closed";
@@ -41,7 +59,7 @@ class CircuitBreaker {
 
   allowAttempt(): boolean {
     if (this.failures >= this.config.maxFailures) {
-      const now = Date.now();
+      const now = this.now();
       if (now - this.lastFailureTime > this.config.cooldownMs) {
         // Half-open: let one request through to test recovery.
         this.failures = this.config.maxFailures - 1;
@@ -59,7 +77,7 @@ class CircuitBreaker {
 
   recordFailure() {
     this.failures++;
-    this.lastFailureTime = Date.now();
+    this.lastFailureTime = this.now();
   }
 
   async executeWithTimeout<T>(promise: Promise<T>): Promise<T> {
@@ -87,9 +105,24 @@ export class DefaultProviderRegistry implements ProviderRegistry {
 
   constructor(private readonly circuitConfig: CircuitBreakerConfig = DEFAULT_CONFIG) {}
 
+  private now(): number {
+    return this.circuitConfig.now?.() ?? Date.now();
+  }
+
   register(adapter: ProviderAdapter): void {
     this.adapters.set(adapter.id, adapter);
     this.circuits.set(adapter.id, new CircuitBreaker(this.circuitConfig));
+  }
+
+  getCircuitBreakerSnapshot(providerIds: readonly string[]): ProviderCircuitBreakerSnapshot {
+    const observedAt = this.now();
+    return {
+      observedAt: new Date(observedAt).toISOString(),
+      providers: providerIds.map((providerId) => ({
+        providerId,
+        state: this.circuits.get(providerId)?.getState(observedAt) ?? "unknown"
+      }))
+    };
   }
 
   async execute(
@@ -100,7 +133,7 @@ export class DefaultProviderRegistry implements ProviderRegistry {
   ): Promise<AdapterExecutionResult> {
     const context = typeof contextOrUnits === "object" ? contextOrUnits : undefined;
     const challengeAmountUnits = typeof contextOrUnits === "number" ? contextOrUnits : undefined;
-    const startedAt = Date.now();
+    const startedAt = this.now();
     const providerDef = getProviderById(providerId);
     if (!providerDef) {
       throw new Error(`Provider not found or disabled: ${providerId}`);
@@ -120,8 +153,7 @@ export class DefaultProviderRegistry implements ProviderRegistry {
     if (!Number.isSafeInteger(catalogUnits)) {
       throw new UnsafePriceError(catalogUnits);
     }
-    const effectiveChallengeUnits =
-      challengeAmountUnits ?? buildChallengeAmountUnits(providerId);
+    const effectiveChallengeUnits = challengeAmountUnits ?? buildChallengeAmountUnits(providerId);
     assertPriceMatch(effectiveChallengeUnits, catalogUnits);
 
     const adapter = this.adapters.get(providerId);
@@ -145,7 +177,7 @@ export class DefaultProviderRegistry implements ProviderRegistry {
           source,
           usedFallback: source !== "live",
           latencyEstimateMs: providerDef.latencyEstimateMs,
-          observedDurationMs: Date.now() - startedAt,
+          observedDurationMs: this.now() - startedAt,
           ...execution,
           timedOut
         }
@@ -220,7 +252,7 @@ export class DefaultProviderRegistry implements ProviderRegistry {
           usedFallback: true,
           fallbackReason,
           latencyEstimateMs: providerDef.latencyEstimateMs,
-          observedDurationMs: Date.now() - startedAt,
+          observedDurationMs: this.now() - startedAt,
           ...execution,
           timedOut: execution.timedOut ?? fallbackReason === "timeout"
         }
@@ -235,7 +267,7 @@ export class DefaultProviderRegistry implements ProviderRegistry {
         usedFallback: true,
         fallbackReason: "missing-fallback",
         latencyEstimateMs: providerDef.latencyEstimateMs,
-        observedDurationMs: Date.now() - startedAt,
+        observedDurationMs: this.now() - startedAt,
         ...execution,
         timedOut: false
       }

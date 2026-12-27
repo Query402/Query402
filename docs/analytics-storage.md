@@ -59,8 +59,11 @@ ANALYTICS_DB_PATH=data/analytics.db
 If you have an old `db.json` from before issue #5:
 
 ```bash
-# Preview counts
+# Preview counts (checks an existing target read-only; never creates the target)
 npm run migrate:analytics -- --dry-run
+
+# Machine-readable preview totals
+npm run migrate:analytics -- --dry-run --json
 
 # Migrate (target DB must be empty)
 npm run migrate:analytics
@@ -78,6 +81,40 @@ npm run migrate:analytics -- --archive
 ```
 
 The tool auto-discovers common legacy paths, including the old cwd bug path `apps/api/apps/api/data/db.json`.
+
+### Reconciling usage events with payment attempts
+
+The read-only reconciliation diagnostic matches usage events to payment attempts
+by `paymentId` inside a bounded time window. It never writes to storage and
+reports:
+
+- missing payment attempts (including attempts outside the window)
+- payment attempts referenced by multiple usage rows
+- usage/payment rows with conflicting `providerId` or `network`
+- legacy usage rows without a `paymentId`
+- payment attempts with no matching usage row
+
+```bash
+# Human-readable report (default 5 minute window, 3 examples per category)
+npm run reconcile:analytics
+
+# Machine-readable report
+npm run reconcile:analytics -- --json
+
+# Narrow the window and example count
+npm run reconcile:analytics -- --window-minutes 10 --max-examples 5
+
+# Point at a specific database without changing the environment
+# Relative paths resolve from the API package root (apps/api)
+npm run reconcile:analytics -- --db-path data/analytics.db
+```
+
+Examples contain only identifiers, provider, network, and a reason. Payment
+amounts, payer keys, transaction hashes, facilitator results, and query text
+are never included. Both the memory and SQLite repositories use the same
+matching logic, so tests and local diagnostics return identical counts.
+
+`--dry-run` previews the import without changing the source or target files. It validates each row with the same rules as the importer, checks duplicate ids and transaction hashes in the source, and checks them against a read-only snapshot of the target when the target exists. Skipped rows use stable reason codes: `invalid_usage_record`, `invalid_payment_record`, `duplicate_source_usage_id`, `duplicate_source_payment_id`, `existing_target_usage_id`, `existing_target_payment_id`, `duplicate_source_transaction_hash` and `existing_target_transaction_hash`. Each table reports bounded examples (max 25), and `--json` prints the same machine-readable totals used by the text output.
 
 ---
 

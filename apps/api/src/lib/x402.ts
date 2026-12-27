@@ -43,6 +43,7 @@ import {
 } from "./payment-evidence.js";
 
 type RouteMode = "search" | "news" | "scrape";
+
 type EvidenceRequest = Request & {
   paymentEvidencePersisted?: boolean;
 };
@@ -206,7 +207,7 @@ function demoMode402Middleware(req: Request, res: Response, next: NextFunction) 
       setPaymentEvidence(req, buildDemoPaymentEvidence(req));
     } catch (error) {
       return next(error);
-  }
+    }
     return next();
   }
 
