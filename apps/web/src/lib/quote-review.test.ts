@@ -1,5 +1,6 @@
 import test, { describe, afterEach, beforeEach } from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import {
   QuoteCheckout,
   buildQuoteContextKey,
@@ -181,6 +182,25 @@ describe("QuoteCheckout", () => {
     assert.equal(state.differences[0].field, "amount");
   });
 
+  test("does not pay when the quote refresh fails", async () => {
+    const checkout = new QuoteCheckout();
+    const state = await checkout.start({
+      quote: quote(0.01),
+      contextKey: "ctx",
+      refresh: async () => {
+        throw new Error("quote refresh unavailable");
+      },
+      pay: async () => {
+        payCalls += 1;
+        return walletResponse();
+      }
+    });
+
+    assert.equal(state.status, "failed");
+    assert.equal(payCalls, 0);
+    assert.match(state.error ?? "", /refresh unavailable/);
+  });
+
   test("ignores a stale refresh response after the context changes", async () => {
     const checkout = new QuoteCheckout();
     let resolveRefresh: ((value: ReturnType<typeof quote>) => void) | null = null;
@@ -333,5 +353,22 @@ describe("QuoteCheckout", () => {
     assert.equal(afterConfirm.status, "failed");
     assert.equal(payCalls, 1, "a failed payment must not be retried");
     assert.match(afterConfirm.error ?? "", /already attempted|payment rejected/i);
+  });
+});
+
+describe("ControlDeckPage paid execution path", () => {
+  const source = readFileSync(new URL("../pages/ControlDeckPage.tsx", import.meta.url), "utf8");
+
+  test("has exactly one wallet and one sponsored execution call", () => {
+    assert.equal(source.match(/runWalletPaidQuery\(/g)?.length ?? 0, 1);
+    assert.equal(source.match(/runSponsoredPaidQuery\(/g)?.length ?? 0, 1);
+  });
+
+  test("retains comparison data only inside the paid execution handler", () => {
+    const handlerStart = source.indexOf("async function executePaidQuery");
+    const retention = source.indexOf("comparisonStoreRef.current.retain(data)");
+    assert.notEqual(handlerStart, -1);
+    assert.notEqual(retention, -1);
+    assert.ok(retention > handlerStart);
   });
 });
