@@ -7,6 +7,9 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 
 const execAsync = promisify(exec);
+// Keep npm's own notices out of the child process stderr assertions.
+process.env.npm_config_loglevel = "silent";
+process.env.npm_config_update_notifier = "false";
 // Workaround for Windows cross-platform testing
 const tsx = process.platform === "win32" ? "npx.cmd --yes tsx" : "npx --yes tsx";
 const cliPath = resolve(__dirname, "cli.ts");
