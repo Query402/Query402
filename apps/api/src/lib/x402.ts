@@ -18,8 +18,6 @@ import {
   protectedRouteBasePrices,
   unitsToUsdString,
   usdStringToUnits,
-  PriceMismatchError,
-  UnsafePriceError,
   ZeroPriceError
 } from "./pricing.js";
 import { config, requirePayToAddress } from "./config.js";

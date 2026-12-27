@@ -1,4 +1,4 @@
-import test, { describe, afterEach, beforeEach } from "node:test";
+import test, { describe, beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import {
